@@ -1,0 +1,88 @@
+from pathlib import Path
+
+import pytest
+
+from issueguard.config import get_settings
+from issueguard.errors import PermanentJobError
+from issueguard.parsing import parse_pdf, resolve_page_text
+from issueguard.sample_pdf import make_blank_pdf, make_text_pdf
+from issueguard.storage import LocalObjectStore, build_store
+
+
+class BoomOcr:
+    name = "boom"
+
+    def ocr_image(self, image_bytes: bytes) -> str:
+        raise AssertionError("text pages must not call OCR")
+
+
+class FakeOcr:
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def ocr_image(self, image_bytes: bytes) -> str:
+        self.calls += 1
+        return f"read {len(image_bytes)} bytes"
+
+
+def test_text_pdf_keeps_page_numbers_and_skips_ocr():
+    payload = make_text_pdf(
+        [
+            "Tonbo Imaging India Limited",
+            "Offer price band\nSecond page",
+        ]
+    )
+    pages = parse_pdf(payload, ocr=BoomOcr(), min_text_chars=8)
+    assert [page.page_number for page in pages] == [1, 2]
+    assert pages[0].extraction_method == "pdf_text"
+    assert "Tonbo Imaging" in pages[0].text
+    assert pages[1].extraction_method == "pdf_text"
+    assert "Second page" in pages[1].text
+    assert pages[0].ocr_engine is None
+
+
+def test_blank_page_is_no_text_rather_than_invented_text():
+    pages = parse_pdf(make_blank_pdf(), ocr=BoomOcr(), min_text_chars=8)
+    assert len(pages) == 1
+    assert pages[0].extraction_method == "no_text"
+    assert pages[0].text == ""
+    assert pages[0].page_number == 1
+
+
+def test_short_text_with_an_image_uses_the_ocr_engine():
+    engine = FakeOcr()
+    text, method = resolve_page_text("x", [b"image-bytes"], engine, min_text_chars=8)
+    assert method == "ocr"
+    assert engine.calls == 1
+    assert "image-bytes" in text or "11" in text
+
+
+def test_enough_text_wins_over_images():
+    engine = FakeOcr()
+    text, method = resolve_page_text("Tonbo Imaging India Limited", [b"img"], engine, min_text_chars=8)
+    assert method == "pdf_text"
+    assert text.startswith("Tonbo")
+    assert engine.calls == 0
+
+
+def test_garbage_pdf_is_permanent():
+    with pytest.raises(PermanentJobError):
+        parse_pdf(b"%PDF-1.4\nthis is not a pdf", ocr=BoomOcr(), min_text_chars=8)
+
+
+def test_local_store_is_content_addressed(tmp_path: Path):
+    store = LocalObjectStore(tmp_path)
+    key = "a" * 64
+    assert store.put(key, b"abc", "application/pdf").endswith(key)
+    store.put(key, b"different", "application/pdf")
+    assert store.get(key) == b"abc"
+    with pytest.raises(ValueError):
+        store.put("../etc/passwd", b"x", "text/plain")
+
+
+def test_s3_backend_requires_a_bucket():
+    settings = get_settings().model_copy(update={"storage_backend": "s3", "s3_bucket": None})
+    with pytest.raises(RuntimeError):
+        build_store(settings)

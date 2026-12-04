@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: issueguard
+          POSTGRES_PASSWORD: issueguard
+          POSTGRES_DB: issueguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U issueguard -d issueguard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://issueguard:issueguard@localhost:5432/issueguard
+      ENV: test
+      SEED_DEV_KEYS: "true"
+      API_KEY_PEPPER: test-pepper
+      STORAGE_BACKEND: local
+      STORAGE_LOCAL_PATH: /tmp/issueguard-blobs
+      DEV_API_KEYS: admin:test-admin-key,analyst:test-analyst-key,reviewer:test-reviewer-key,approver:test-approver-key
+      ISSUEGUARD_SKIP_MIGRATIONS: "1"
+      LLM_PROVIDER: none
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Test
+        run: pytest
