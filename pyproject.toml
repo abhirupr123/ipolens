@@ -37,6 +37,10 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Pytest 9 imports tests with importlib and does not put the repo root on
+# sys.path. `python -m pytest` hides that, because -m adds the working
+# directory. CI runs the pytest script, so the root has to be declared.
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 110
