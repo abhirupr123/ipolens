@@ -12,7 +12,7 @@ from ipolens.field_schema import fact_key
 from ipolens.jobs import run_once
 from ipolens.models import Approval, Document, ExtractedField, PolicyCheck
 from ipolens.sample_pdf import make_text_pdf
-from ipolens.sample_prospectus import conflicting_price_page, rhp_pages
+from ipolens.sample_prospectus import conflicting_price_page, long_rhp_pages, rhp_pages
 from tests.helpers import auth_headers, deal_body
 
 
@@ -180,7 +180,7 @@ def test_sources_inside_tolerance_stay_valid_and_the_better_rank_is_used(client,
     assert len(lowers) == 2
     assert {row["validation_status"] for row in lowers} == {"valid"}
     exceptions = client.get(f"/v1/deals/{deal_id}/exceptions", headers=auth_headers("reviewer")).json()
-    assert exceptions == []
+    assert [item for item in exceptions if item["kind"] == "conflict"] == []
     stored = list(db.scalars(select(ExtractedField).where(ExtractedField.deal_id == UUID(deal_id))).all())
     documents = {
         document.id: document
@@ -191,3 +191,47 @@ def test_sources_inside_tolerance_stay_valid_and_the_better_rank_is_used(client,
     assert chosen.status == "usable"
     assert chosen.numeric == Decimal("320.000000")
     assert len(chosen.field_ids) == 2
+
+
+def test_a_long_prospectus_finishes_and_its_citations_verify(client):
+    pages = long_rhp_pages()
+    assert len(pages) >= 500
+    assert sum(len(page) for page in pages) > 80_000
+    deal_id = _deal(client)
+    uploaded = _upload(client, deal_id, pages)
+    assert uploaded.status_code == 201, uploaded.text
+    document_id = uploaded.json()["document"]["id"]
+    assert _drain() == ["succeeded", "succeeded", "succeeded", "idle"]
+
+    fields = client.get(f"/v1/deals/{deal_id}/fields", headers=auth_headers("reviewer"))
+    assert fields.status_code == 200, fields.text
+    rows = fields.json()
+    stored_pages = client.get(
+        f"/v1/documents/{document_id}/pages",
+        headers=auth_headers("reviewer"),
+    ).json()["pages"]
+    assert len(stored_pages) == len(pages)
+    page_text = {page["page_number"]: page["text"] for page in stored_pages}
+    by_name = {}
+    for row in rows:
+        assert row["validation_status"] == "valid"
+        quoted = page_text[row["citation_page_number"]]
+        assert quoted[row["span_start"] : row["span_end"]] == row["citation_excerpt"]
+        by_name[(row["field_name"], row["period"], row["entity_label"])] = row
+    assert by_name[("price_band_lower", None, None)]["citation_page_number"] == 2
+    assert by_name[("pre_issue_shares", None, None)]["citation_page_number"] == 8
+    assert by_name[("revenue", "FY2024", None)]["citation_page_number"] == 40
+    assert by_name[("revenue", "FY2024", None)]["extraction_method"] == "table"
+    risk = by_name[("key_risk_factor", None, "Customer concentration could reduce revenue.")]
+    assert risk["citation_page_number"] == 500
+    assert risk["extraction_method"] == "llm"
+    assert risk["citation_excerpt"] == "Customer concentration could reduce revenue."
+    assert "credit_rating" not in {row["field_name"] for row in rows}
+
+    exceptions = client.get(f"/v1/deals/{deal_id}/exceptions", headers=auth_headers("approver")).json()
+    missing = [item for item in exceptions if item["kind"] == "missing_field"]
+    assert [item["details"]["field_name"] for item in missing] == ["credit_rating"]
+    assert missing[0]["status"] == "open"
+    assert _calc_map(client, deal_id)[("post_issue_mcap_lower", "post-issue")]["result_numeric"] == (
+        "24000000000.000000"
+    )

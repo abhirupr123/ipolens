@@ -132,7 +132,15 @@ A model proposal is a field name, a page, and a quote. A proposal without a quot
 
 The code default for `LLM_PROVIDER` is `none`, so a deployment that omits the variable does not pretend to call a model. Compose, `.env.example`, CI, and tests set `fake`. `bedrock` uses the Anthropic messages API through boto3 and refuses to call when `BEDROCK_MODEL_ID` is empty. `gemini` refuses to call when `GEMINI_API_KEY` is empty, and a failed request is stored as `gemini request failed` without the URL, because the URL carries the key.
 
-What we gave up: a prompt longer than 80,000 characters of stored page text raises `PermanentJobError` from the provider. That fails the extract job, and the transaction rolls back, so that run writes no fields. The alternative was to skip the model, keep the deterministic fields, and audit a skip. We did not do that yet, because a silent skip on a long prospectus would look like "the model found nothing." Splitting a long RHP into a smaller prompt is later work. The synthetic prospectus in tests is three short pages and does not hit the budget.
+A real offer document is often 400 to 600 pages. Failing the extract job once the stored text passes a single prompt limit would throw away the regex and table hits along with the model call, and the product would not be able to read a prospectus of that length. The deterministic extractors therefore always run over every page. There is no size limit on that pass.
+
+The model is different. It never receives the whole document. Fields are grouped (offer terms, capital structure, objects, restated financials, rating, peers, risks). Each group is routed to candidate pages. A heading such as "Restated Financial Information", "Capital Structure", "Objects of the Issue", "Basis for Issue Price", "Risk Factors", or "Offer Document Summary" starts a section, and the section runs until the next known heading. A table-of-contents line is used only when that heading was not found, because a printed page number often is not the PDF page index. Keyword scores then add a page outside the section only when that page outscores the section itself. Pages with no section and no keyword are not sent. Sending every page anyway would be the failure we just removed, spread across more calls.
+
+Those pages are packed into contiguous windows. Each call stays under `LLM_PROMPT_TOKEN_BUDGET` (default 8,000 tokens, estimated at four characters a token). The page number on the window is the stored page number. A page longer than one call is split on line boundaries into several calls that keep that same number, and the quote is located in the full stored page, so the citation check does not change. Proposals from every window are appended to the same candidate list. Agreement and disagreement still go through the existing conflict rules. Nothing is averaged, and nothing is picked silently.
+
+A field that no extractor and no window produced is not given a value. An open `missing_field` exception names it, and any calculation that needed it stays `blocked`. The extract job still succeeds. A window that returns something other than JSON, or a model call that fails after the request is sent, is skipped and counted as `llm_windows_skipped`. The other windows and the deterministic fields still commit. A missing `BEDROCK_MODEL_ID` or `GEMINI_API_KEY` still fails that call before a request, because that is a bad configuration rather than a missing fact.
+
+What we gave up: a fact that uses none of the group's keywords and sits outside the heading is left missing. We do not fall back to reading the whole prospectus with the model. A contents page that points at the wrong PDF page is ignored when the heading itself is present. An open missing exception is not closed automatically when a later document supplies the value, because closing an exception names a person.
 
 Network providers are not exercised by CI. The fake provider and a static transport cover the quote requirement and the missing-credential path.
 
@@ -235,6 +243,7 @@ Decimals leave the API as strings. A JSON number would be a float, and the point
 
 ## What the next milestone should not undo
 
+- Do not fail an extract job because the prospectus is long. Regex and tables read every page. The model sees bounded windows, and a field that is not found stays missing.
 - Do not let the model write `calculations.result_numeric`.
 - Do not accept a model value whose quote is not at the stored offsets. Store it as unverified or drop it.
 - Do not update an extracted field's value in place. Insert a new row that points at the old one, and flip `is_current`.

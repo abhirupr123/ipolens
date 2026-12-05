@@ -23,6 +23,7 @@ from ipolens.extractors import (
     extract_tables,
 )
 from ipolens.field_schema import (
+    FIELD_SPECS,
     NUMERIC_KINDS,
     SCHEMA_VERSION,
     SPECS_BY_NAME,
@@ -41,9 +42,13 @@ from ipolens.models import (
     Page,
     utcnow,
 )
+from ipolens.routing import collect_proposals
 
 
-def extract_candidates(pages: list[PageText], settings: Settings) -> tuple[list[Candidate], int, str | None]:
+def extract_candidates(
+    pages: list[PageText], settings: Settings
+) -> tuple[list[Candidate], int, int, str | None]:
+    # Deterministic extractors always see every page. Length is not a limit.
     found = extract_regex(pages)
     found.extend(extract_tables(pages))
     found_names = {item.field_name for item in found}
@@ -56,10 +61,11 @@ def extract_candidates(pages: list[PageText], settings: Settings) -> tuple[list[
         gemini_api_key=settings.gemini_api_key,
     )
     rejected = 0
+    skipped = 0
     provider_name = None
     if provider is not None:
         provider_name = provider.name
-        proposals = provider.propose(pages, missing)
+        proposals, skipped = collect_proposals(provider, pages, missing, settings.llm_prompt_token_budget)
         llm_rows, rejected = candidates_from_proposals(pages, proposals)
         for row in llm_rows:
             found.append(
@@ -80,7 +86,7 @@ def extract_candidates(pages: list[PageText], settings: Settings) -> tuple[list[
                     llm_provider=provider.name,
                 )
             )
-    return found, rejected, provider_name
+    return found, rejected, skipped, provider_name
 
 
 def judgment(page_text: str, candidate: Candidate) -> str:
@@ -139,7 +145,7 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
         session.scalars(select(Page).where(Page.document_id == document.id).order_by(Page.page_number)).all()
     )
     page_text = [PageText(page.page_number, page.text) for page in pages]
-    candidates, rejected, provider_name = extract_candidates(page_text, settings)
+    candidates, rejected, skipped, provider_name = extract_candidates(page_text, settings)
     by_number = {page.page_number: page for page in pages}
     now = utcnow()
     written = 0
@@ -155,6 +161,7 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
         written += 1
     session.flush()
     conflicts = apply_conflicts(session, document.deal_id, schema_version, now)
+    missing = note_missing_fields(session, document, schema_version, now)
     run = ExtractionRun(
         deal_id=document.deal_id,
         document_id=document.id,
@@ -182,13 +189,15 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
             "field_count": written,
             "verified_count": verified,
             "llm_rejected": rejected,
+            "llm_windows_skipped": skipped,
             "llm_provider": provider_name,
             "conflict_count": len(conflicts),
+            "missing_fields": [item.details["field_name"] for item in missing],
         },
         request_id=job.request_id,
         occurred_at=now,
     )
-    for opened in conflicts:
+    for opened in [*conflicts, *missing]:
         record_audit(
             session,
             action="exception.opened",
@@ -196,7 +205,7 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
             entity_id=opened.id,
             deal_id=document.deal_id,
             actor_type="system",
-            after={"kind": "conflict", "summary": opened.summary, "details": opened.details},
+            after={"kind": opened.kind, "summary": opened.summary, "details": opened.details},
             request_id=job.request_id,
             occurred_at=now,
         )
@@ -205,9 +214,64 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
         "schema_version": schema_version,
         "field_count": written,
         "conflict_count": len(conflicts),
+        "missing_fields": [item.details["field_name"] for item in missing],
+        "llm_windows_skipped": skipped,
     }
     _enqueue_calculate(session, job, settings, schema_version)
     session.flush()
+
+
+def note_missing_fields(
+    session: Session,
+    document: Document,
+    schema_version: str,
+    now: datetime,
+) -> list[ExceptionReport]:
+    """A schema field with no current row is missing. The calculation stays blocked.
+
+    An open missing_field for the same name is not opened again. Closing it
+    takes a person, so a later document that supplies the value leaves the
+    earlier exception in place.
+    """
+    present = set(
+        session.scalars(
+            select(ExtractedField.field_name).where(
+                ExtractedField.deal_id == document.deal_id,
+                ExtractedField.schema_version == schema_version,
+                ExtractedField.is_current.is_(True),
+            )
+        ).all()
+    )
+    already = {
+        item.details.get("field_name")
+        for item in session.scalars(
+            select(ExceptionReport).where(
+                ExceptionReport.deal_id == document.deal_id,
+                ExceptionReport.kind == "missing_field",
+                ExceptionReport.status == "open",
+            )
+        ).all()
+        if item.details.get("schema_version") == schema_version
+    }
+    opened: list[ExceptionReport] = []
+    for spec in FIELD_SPECS:
+        if spec.name in present or spec.name in already:
+            continue
+        row = ExceptionReport(
+            deal_id=document.deal_id,
+            kind="missing_field",
+            severity="critical" if spec.kind in NUMERIC_KINDS else "non_critical",
+            status="open",
+            summary=f"{spec.name} was not found in the offer documents",
+            details={"field_name": spec.name, "schema_version": schema_version, "reason": "missing"},
+            related_document_id=document.id,
+            created_at=now,
+        )
+        session.add(row)
+        opened.append(row)
+    if opened:
+        session.flush()
+    return opened
 
 
 def apply_conflicts(

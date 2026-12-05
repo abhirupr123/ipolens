@@ -2,9 +2,13 @@
 
 `fake` never opens a socket. Tests and CI use it. `none` skips the model and
 leaves narrative fields missing. `bedrock` and `gemini` are called only when
-that provider is selected, and a missing credential fails the job before any
+that provider is selected, and a missing credential fails that call before any
 request is sent. A proposal that does not include a quote is dropped here.
 The citation check, which lives with the page text, is what accepts the rest.
+
+The caller decides which pages to send. This module does not reject a long
+prospectus. A window that comes back as something other than JSON raises
+PermanentJobError; the router skips that window and keeps going.
 """
 
 import json
@@ -15,7 +19,6 @@ from ipolens.errors import PermanentJobError
 from ipolens.extractors import LlmProposal, PageText
 from ipolens.field_schema import FieldSpec
 
-PROMPT_BUDGET = 80_000
 _RISK_MARKER = "Key risk factors: "
 
 
@@ -90,11 +93,6 @@ class PromptLlmProvider:
     def propose(self, pages: list[PageText], missing: list[FieldSpec]) -> list[LlmProposal]:
         if not missing:
             return []
-        size = sum(len(page.text) for page in pages)
-        if size > PROMPT_BUDGET:
-            raise PermanentJobError(
-                "document text exceeds the model prompt budget; deterministic fields still stand on their own"
-            )
         raw = self._transport.complete(build_prompt(pages, missing))
         return parse_proposals(raw)
 

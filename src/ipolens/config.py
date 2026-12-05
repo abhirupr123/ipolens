@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     ocr_min_text_chars: int = 20
     ocr_enabled: bool = True
     llm_provider: Literal["bedrock", "gemini", "fake", "none"] = "none"
+    # Tokens of model input per call. Long prospectuses are windowed, not rejected.
+    llm_prompt_token_budget: int = 8000
     bedrock_region: str = "us-east-1"
     bedrock_model_id: str = ""
     gemini_model: str = "gemini-2.0-flash"
