@@ -126,6 +126,26 @@ def median(values: list[Decimal], *, rounded: bool = True) -> Decimal:
     return _store((ordered[mid - 1] + ordered[mid]) / 2, rounded)
 
 
+def share_of_total(part: Decimal, whole: Decimal, *, rounded: bool = True) -> Decimal:
+    """`part / whole`, in percent. The caller has already rejected a bad denominator."""
+    return _store(part / whole * Decimal(100), rounded)
+
+
+def top_concentration(amounts: list[Decimal], count: int, *, rounded: bool = True) -> Decimal:
+    """Share of the largest `count` amounts in the total, in percent.
+
+    A book shorter than `count` uses every name, so the result is 100. That is
+    the share of the largest names, not a statement that the book is concentrated
+    beyond its own length.
+    """
+    if count <= 0:
+        raise ValueError("count must be positive")
+    ordered = sorted(amounts, reverse=True)
+    total = sum(ordered, start=Decimal(0))
+    chosen = sum(ordered[:count], start=Decimal(0))
+    return _store(chosen / total * Decimal(100), rounded)
+
+
 def premium_to_median(issuer: Decimal, peer_median: Decimal, *, rounded: bool = True) -> Decimal:
     """Issuer multiple / peer median, minus one, in percent. Not an average of the two."""
     return _store((issuer / peer_median - Decimal(1)) * Decimal(100), rounded)

@@ -38,6 +38,9 @@ class FieldSpec:
     kind: str
     description: str
     repeating: bool = False
+    # Optional facts do not open a missing_field exception when the document
+    # never states them. An anchor book and a market snapshot are that kind.
+    required: bool = True
 
 
 FIELD_SPECS: tuple[FieldSpec, ...] = (
@@ -71,6 +74,59 @@ FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("peer_ev_ebitda", "ratio", "Peer enterprise value to EBITDA.", repeating=True),
     FieldSpec("peer_pb", "ratio", "Peer price to book.", repeating=True),
     FieldSpec("key_risk_factor", "text", "A key risk factor quoted from the document.", repeating=True),
+    FieldSpec(
+        "qib_portion",
+        "money",
+        "Qualified institutional buyer portion of the issue, when the document states one.",
+        required=False,
+    ),
+    FieldSpec(
+        "anchor_name",
+        "text",
+        "Name of one anchor investor.",
+        repeating=True,
+        required=False,
+    ),
+    FieldSpec(
+        "anchor_category",
+        "text",
+        "Category of one anchor investor, as printed (MF, FPI, insurer, and similar).",
+        repeating=True,
+        required=False,
+    ),
+    FieldSpec(
+        "anchor_shares",
+        "shares",
+        "Shares allotted to one anchor investor.",
+        repeating=True,
+        required=False,
+    ),
+    FieldSpec(
+        "anchor_amount",
+        "money",
+        "Amount allotted to one anchor investor.",
+        repeating=True,
+        required=False,
+    ),
+    FieldSpec(
+        "anchor_lock_in",
+        "text",
+        "Lock-in printed for one anchor investor.",
+        repeating=True,
+        required=False,
+    ),
+    FieldSpec(
+        "anchor_lock_in_note",
+        "text",
+        "Lock-in note for the anchor book.",
+        required=False,
+    ),
+    FieldSpec(
+        "subscription_times",
+        "ratio",
+        "Subscription multiple from a dated market snapshot.",
+        required=False,
+    ),
 )
 
 SPECS_BY_NAME: dict[str, FieldSpec] = {spec.name: spec for spec in FIELD_SPECS}

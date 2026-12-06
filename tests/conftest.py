@@ -64,6 +64,9 @@ from ipolens.db import SessionLocal, get_engine  # noqa: E402
 from ipolens.main import create_app  # noqa: E402
 
 TABLES = (
+    "stage_timings",
+    "ic_note_sections",
+    "output_templates",
     "audit_events",
     "approvals",
     "output_artifacts",

@@ -83,7 +83,11 @@ def _writer(user: Reader) -> User:
 Writer = Annotated[User, Depends(_writer)]
 
 
-def read_bounded(upload: UploadFile, limit: int) -> bytes:
+_TABULAR_TYPES = frozenset({"anchor", "public_snapshot", "exchange_snapshot"})
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def read_bounded(upload: UploadFile, limit: int, *, allow_tabular: bool = False) -> tuple[bytes, str]:
     chunks: list[bytes] = []
     total = 0
     while True:
@@ -97,9 +101,17 @@ def read_bounded(upload: UploadFile, limit: int) -> bytes:
     data = b"".join(chunks)
     if not data:
         raise BadRequest("file is empty")
-    if not data.startswith(b"%PDF"):
-        raise UnsupportedMedia("only PDF files are accepted")
-    return data
+    if data.startswith(b"%PDF"):
+        return data, "application/pdf"
+    if allow_tabular and data[:2] == b"PK":
+        return data, _XLSX
+    if allow_tabular:
+        try:
+            data.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise UnsupportedMedia("this document type accepts PDF, CSV, or XLSX") from exc
+        return data, "text/csv"
+    raise UnsupportedMedia("only PDF files are accepted")
 
 
 def _filename(upload: UploadFile) -> str:
@@ -119,6 +131,16 @@ def _optional(value: str | None, *, limit: int) -> str | None:
     if len(text_value) > limit:
         raise BadRequest(f"value exceeds {limit} characters")
     return text_value
+
+
+def _captured(
+    source_retrieved_at: str | None, captured_at: str | None, document_type: str
+) -> datetime | None:
+    left = (source_retrieved_at or "").strip()
+    right = (captured_at or "").strip()
+    if left and right and left != right:
+        raise BadRequest("source_retrieved_at and captured_at differ")
+    return _retrieved_at(left or right or None, document_type)
 
 
 def _retrieved_at(value: str | None, document_type: str) -> datetime | None:
@@ -229,6 +251,7 @@ def post_document(
     confidentiality: str | None = Form(None),
     source_owner: str | None = Form(None),
     source_retrieved_at: str | None = Form(None),
+    captured_at: str | None = Form(None),
     version_date: str | None = Form(None),
 ) -> object:
     deal = _deal_or_404(session, deal_id)
@@ -240,17 +263,22 @@ def post_document(
         raise BadRequest("confidentiality is not recognised")
     settings: Settings = request.app.state.settings
     store: ObjectStore = request.app.state.store
-    data = read_bounded(file, settings.max_upload_bytes)
+    data, content_type = read_bounded(
+        file,
+        settings.max_upload_bytes,
+        allow_tabular=document_type in _TABULAR_TYPES,
+    )
     result = ingest_document(
         session,
         deal=deal,
         user=user,
         filename=_filename(file),
         data=data,
+        content_type=content_type,
         document_type=document_type,
         confidentiality=chosen_confidentiality,
         source_owner=_optional(source_owner, limit=200),
-        source_retrieved_at=_retrieved_at(source_retrieved_at, document_type),
+        source_retrieved_at=_captured(source_retrieved_at, captured_at, document_type),
         version_date=_version_date(version_date),
         settings=settings,
         store=store,

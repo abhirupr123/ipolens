@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
 
 class ErrorBody(BaseModel):
@@ -59,6 +59,11 @@ class DocumentOut(BaseModel):
     ingestion_status: str
     page_count: int | None
     created_at: datetime
+
+    @computed_field
+    @property
+    def captured_at(self) -> datetime | None:
+        return self.source_retrieved_at
 
 
 class JobOut(BaseModel):
@@ -339,3 +344,52 @@ class ApprovalOut(BaseModel):
     comment: str | None
     decided_at: datetime | None
     created_at: datetime
+
+
+class OutputOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    kind: str
+    version: int
+    status: str
+    template_code: str | None
+    template_version: str | None
+    policy_version: str | None
+    deal_version: str | None
+    content_type: str | None
+    sha256: str | None
+    byte_size: int | None
+    created_at: datetime
+
+
+class IcNoteSectionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    output_artifact_id: uuid.UUID
+    section_name: str
+    verified_facts: list[Any]
+    calculated_facts: list[Any]
+    narrative: str
+    sources: list[Any]
+    reviewer_status: str
+    narrative_origin: str
+    created_at: datetime
+
+
+class StageTimingOut(BaseModel):
+    id: uuid.UUID
+    stage: str
+    attempt: int
+    outcome: str
+    started_at: datetime
+    finished_at: datetime
+    duration_ms: int
+
+
+class TimingReport(BaseModel):
+    deal_id: uuid.UUID
+    time_to_first_draft_ms: int | None
+    stages: list[StageTimingOut]

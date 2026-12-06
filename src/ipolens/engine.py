@@ -111,6 +111,10 @@ def run_engine(facts: dict[str, Fact]) -> list[EngineResult]:
     pe_upper = next(item for item in results if item.formula_id == "pe_upper")
     results.append(_premium(pe_lower, peer_pe, "pe_premium_to_peer_median_lower"))
     results.append(_premium(pe_upper, peer_pe, "pe_premium_to_peer_median_upper"))
+    # Imported here so anchor_math can import the helpers above without a cycle.
+    from ipolens.anchor_math import anchor_results
+
+    results.extend(anchor_results(working))
     return results
 
 

@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from ipolens import __version__
 from ipolens.api import router
+from ipolens.api_outputs import router as outputs_router
 from ipolens.api_workflow import router as workflow_router
 from ipolens.bootstrap import prepare_database
 from ipolens.config import get_settings
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
     app.state.store = build_store(settings)
     app.include_router(router)
     app.include_router(workflow_router)
+    app.include_router(outputs_router)
 
     @app.middleware("http")
     async def access_log(request: Request, call_next):  # type: ignore[no-untyped-def]

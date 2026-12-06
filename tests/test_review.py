@@ -9,7 +9,7 @@ from ipolens.sample_prospectus import conflicting_price_page, rhp_pages
 from tests.helpers import auth_headers, deal_body
 
 
-def _drain(limit: int = 20) -> list[str]:
+def _drain(limit: int = 40) -> list[str]:
     outcomes: list[str] = []
     for _ in range(limit):
         result = run_once(get_settings(), worker_id="pytest-review")
@@ -237,30 +237,10 @@ def test_sample_issuer_passes_after_inputs_and_a_reviewer_closes_exceptions(clie
     assert by_rule["EXPOSURE_LIMIT"]["details"]["headroom_crore"] == "180.000000"
     assert by_rule["STOP_LOSS_PCT"]["details"]["trigger_from_allotment_price"] == "304.000000"
 
-    still_blocked = client.post(
-        f"/v1/deals/{deal_id}/approvals",
-        headers=auth_headers("approver"),
-        json={"decision": "approved", "comment": "current checks pass"},
-    )
-    assert still_blocked.status_code == 409
-
     report = client.get(f"/v1/deals/{deal_id}/exception-report", headers=auth_headers("reviewer")).json()
-    for item in report["exceptions"]:
-        if item["status"] != "open" or item["severity"] != "critical":
-            continue
-        note = client.post(
-            f"/v1/deals/{deal_id}/exceptions/{item['id']}/comments",
-            headers=auth_headers("approver"),
-            json={"body": "seen by the approver"},
-        )
-        assert note.status_code == 201, note.text
-        closed = client.post(
-            f"/v1/deals/{deal_id}/exceptions/{item['id']}/resolve",
-            headers=auth_headers("reviewer"),
-            json={"rationale": "the later evaluation supplies the missing input"},
-        )
-        assert closed.status_code == 200, closed.text
-
+    superseded = [item for item in report["exceptions"] if item["status"] == "superseded"]
+    assert superseded
+    assert report["open_critical"] == 0
     approved = client.post(
         f"/v1/deals/{deal_id}/approvals",
         headers=auth_headers("approver"),

@@ -214,7 +214,65 @@ def test_a_second_worker_skips_a_locked_job(client):
         rival.close()
 
 
-def test_unimplemented_job_kind_fails_closed(client, db):
+def test_policy_and_render_wait_until_calculation_finishes(client):
+    created = client.post("/v1/deals", json=deal_body(), headers=auth_headers("analyst"))
+    assert created.status_code == 201, created.text
+    deal_id = UUID(created.json()["id"])
+    later = T0 + timedelta(seconds=5)
+    session = SessionLocal()
+    try:
+        session.add_all(
+            [
+                Job(
+                    deal_id=deal_id,
+                    kind="render_outputs",
+                    status="queued",
+                    max_attempts=3,
+                    run_after=T0,
+                    created_at=T0,
+                    payload={},
+                ),
+                Job(
+                    deal_id=deal_id,
+                    kind="evaluate_policy",
+                    status="queued",
+                    max_attempts=3,
+                    run_after=T0,
+                    created_at=T0,
+                    payload={},
+                ),
+                Job(
+                    deal_id=deal_id,
+                    kind="calculate",
+                    status="queued",
+                    max_attempts=3,
+                    run_after=T0,
+                    created_at=later,
+                    payload={},
+                ),
+            ]
+        )
+        session.commit()
+        settings = get_settings()
+        first = claim_job(session, settings, now=later, worker_id="worker-a")
+        assert first is not None
+        assert first.kind == "calculate"
+        first.status = "succeeded"
+        session.commit()
+        second = claim_job(session, settings, now=later, worker_id="worker-a")
+        assert second is not None
+        assert second.kind == "evaluate_policy"
+        second.status = "succeeded"
+        session.commit()
+        third = claim_job(session, settings, now=later, worker_id="worker-a")
+        assert third is not None
+        assert third.kind == "render_outputs"
+    finally:
+        session.rollback()
+        session.close()
+
+
+def test_render_outputs_job_succeeds_for_an_empty_deal(client, db):
     created = client.post("/v1/deals", json=deal_body(), headers=auth_headers("analyst"))
     deal_id = UUID(created.json()["id"])
     job = Job(
@@ -229,13 +287,12 @@ def test_unimplemented_job_kind_fails_closed(client, db):
     db.add(job)
     db.commit()
     result = run_once(get_settings(), now=T0, worker_id="worker-a")
-    assert result.outcome == "failed"
+    assert result.outcome == "succeeded", result
     db.expire_all()
     stored = db.get(Job, job.id)
     assert stored is not None
-    assert stored.status == "failed"
-    assert stored.last_error is not None
-    assert "unsupported job kind" in stored.last_error
+    assert stored.status == "succeeded"
+    assert stored.last_error is None
 
 
 def _assert_job(job_id, *, status, attempt, run_after):

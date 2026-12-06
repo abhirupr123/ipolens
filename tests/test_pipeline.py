@@ -18,7 +18,7 @@ from tests.helpers import auth_headers, deal_body
 
 def _drain() -> list[str]:
     outcomes: list[str] = []
-    for _ in range(8):
+    for _ in range(12):
         result = run_once(get_settings(), worker_id="pytest-pipeline")
         outcomes.append(result.outcome)
         if result.outcome == "idle":
@@ -57,7 +57,7 @@ def test_queue_extracts_citations_calculates_and_evaluates_policy(client):
     assert uploaded.status_code == 201, uploaded.text
     document_id = uploaded.json()["document"]["id"]
     outcomes = _drain()
-    assert outcomes == ["succeeded", "succeeded", "succeeded", "succeeded", "idle"]
+    assert outcomes == ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "idle"]
 
     denied = client.post(
         f"/v1/deals/{deal_id}/documents/{document_id}/extract",
@@ -132,7 +132,7 @@ def test_queue_extracts_citations_calculates_and_evaluates_policy(client):
 
     conflict = _upload(client, deal_id, [conflicting_price_page()], document_type="issuer_filing")
     assert conflict.status_code == 201, conflict.text
-    assert _drain() == ["succeeded", "succeeded", "succeeded", "succeeded", "idle"]
+    assert _drain() == ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "idle"]
     current = client.get(f"/v1/deals/{deal_id}/fields", headers=auth_headers("reviewer")).json()
     lowers = [row for row in current if row["field_name"] == "price_band_lower"]
     assert sorted(row["value_numeric"] for row in lowers) == ["300.000000", "320.000000"]
@@ -220,7 +220,7 @@ def test_a_long_prospectus_finishes_and_its_citations_verify(client):
     uploaded = _upload(client, deal_id, pages)
     assert uploaded.status_code == 201, uploaded.text
     document_id = uploaded.json()["document"]["id"]
-    assert _drain() == ["succeeded", "succeeded", "succeeded", "succeeded", "idle"]
+    assert _drain() == ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "idle"]
 
     fields = client.get(f"/v1/deals/{deal_id}/fields", headers=auth_headers("reviewer"))
     assert fields.status_code == 200, fields.text

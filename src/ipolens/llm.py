@@ -27,6 +27,8 @@ class LlmProvider(Protocol):
 
     def propose(self, pages: list[PageText], missing: list[FieldSpec]) -> list[LlmProposal]: ...
 
+    def narrate(self, section: str, cards: list) -> str: ...
+
 
 class LlmTransport(Protocol):
     def complete(self, prompt: str) -> str: ...
@@ -70,6 +72,11 @@ class FakeLlmProvider:
                 )
         return proposals
 
+    def narrate(self, section: str, cards: list) -> str:
+        from ipolens.narrative import deterministic_narrative
+
+        return deterministic_narrative(section, list(cards))
+
 
 class StaticTransport:
     """Test double. Returns a prepared string and records the prompt."""
@@ -95,6 +102,11 @@ class PromptLlmProvider:
             return []
         raw = self._transport.complete(build_prompt(pages, missing))
         return parse_proposals(raw)
+
+    def narrate(self, section: str, cards: list) -> str:
+        from ipolens.narrative import narrative_prompt
+
+        return self._transport.complete(narrative_prompt(section, list(cards)))
 
 
 class BotoBedrockTransport:

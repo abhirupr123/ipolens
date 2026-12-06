@@ -165,7 +165,7 @@ class Page(Base):
         CheckConstraint("char_count >= 0", name="ck_pages_char_count"),
         CheckConstraint("image_count >= 0", name="ck_pages_image_count"),
         CheckConstraint(
-            "extraction_method IN ('pdf_text', 'ocr', 'no_text')",
+            "extraction_method IN ('pdf_text', 'ocr', 'no_text', 'tabular')",
             name="ck_pages_method",
         ),
     )
@@ -599,9 +599,14 @@ class ExceptionReport(Base):
             name="ck_exceptions_kind",
         ),
         CheckConstraint("severity IN ('critical', 'non_critical')", name="ck_exceptions_severity"),
-        CheckConstraint("status IN ('open', 'resolved', 'waived')", name="ck_exceptions_status"),
+        CheckConstraint(
+            "status IN ('open', 'resolved', 'waived', 'superseded')",
+            name="ck_exceptions_status",
+        ),
         CheckConstraint(
             "(status = 'open' AND resolved_at IS NULL AND resolved_by IS NULL) OR "
+            "(status = 'superseded' AND resolved_at IS NOT NULL AND resolved_by IS NULL "
+            "AND resolution_rationale IS NOT NULL) OR "
             "(status IN ('resolved', 'waived') AND resolved_at IS NOT NULL "
             "AND resolved_by IS NOT NULL AND resolution_rationale IS NOT NULL)",
             name="ck_exceptions_resolution",
@@ -653,13 +658,13 @@ class ExceptionComment(Base):
 
 
 class OutputArtifact(Base):
-    """A generated Excel working, IC note, or exception report. Not rendered yet."""
+    """One rendered file. Older versions stay downloadable."""
 
     __tablename__ = "output_artifacts"
     __table_args__ = (
         UniqueConstraint("deal_id", "kind", "version", name="uq_outputs_deal_kind_version"),
         CheckConstraint(
-            "kind IN ('ipo_working', 'ic_note', 'exception_report')",
+            "kind IN ('ipo_working', 'ic_note', 'ic_note_pdf', 'exception_report')",
             name="ck_outputs_kind",
         ),
         CheckConstraint(
@@ -667,6 +672,25 @@ class OutputArtifact(Base):
             name="ck_outputs_status",
         ),
         CheckConstraint("version >= 1", name="ck_outputs_version"),
+        CheckConstraint("byte_size IS NULL OR byte_size > 0", name="ck_outputs_byte_size"),
+        CheckConstraint(
+            "sha256 IS NULL OR sha256 ~ '^[a-f0-9]{64}$'",
+            name="ck_outputs_sha256",
+        ),
+        CheckConstraint(
+            "deal_version IS NULL OR deal_version ~ '^[a-f0-9]{64}$'",
+            name="ck_outputs_deal_version",
+        ),
+        Index(
+            "uq_outputs_render_key",
+            "deal_id",
+            "kind",
+            "deal_version",
+            "policy_version",
+            "template_version",
+            unique=True,
+            postgresql_where=text("deal_version IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
@@ -683,6 +707,92 @@ class OutputArtifact(Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
+    template_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    template_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    policy_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    deal_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    byte_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class OutputTemplate(Base):
+    """A versioned section list, sheet layout, and labels. One row can serve both issue types."""
+
+    __tablename__ = "output_templates"
+    __table_args__ = (
+        UniqueConstraint("code", "version", name="uq_output_templates_code_version"),
+        CheckConstraint("char_length(code) > 0", name="ck_output_templates_code"),
+        CheckConstraint("char_length(version) > 0", name="ck_output_templates_version"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    code: Mapped[str] = mapped_column(String(80), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    document: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class IcNoteSection(Base):
+    """One section of one IC-note render. The recommendation stays blank of a decision."""
+
+    __tablename__ = "ic_note_sections"
+    __table_args__ = (
+        UniqueConstraint(
+            "output_artifact_id",
+            "section_name",
+            name="uq_ic_note_sections_output_name",
+        ),
+        CheckConstraint("char_length(section_name) > 0", name="ck_ic_note_sections_name"),
+        CheckConstraint(
+            "reviewer_status IN ('unreviewed', 'accepted', 'edited')",
+            name="ck_ic_note_sections_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    output_artifact_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("output_artifacts.id"), nullable=False
+    )
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    section_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    verified_facts: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    calculated_facts: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    narrative: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    sources: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    reviewer_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unreviewed")
+    narrative_origin: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class StageTiming(Base):
+    """How long one stage of a deal took. Used later for time to a first draft."""
+
+    __tablename__ = "stage_timings"
+    __table_args__ = (
+        CheckConstraint(
+            "stage IN ('ingest', 'extract', 'calc', 'policy', 'render')",
+            name="ck_stage_timings_stage",
+        ),
+        CheckConstraint(
+            "outcome IN ('succeeded', 'failed', 'retry_scheduled')",
+            name="ck_stage_timings_outcome",
+        ),
+        CheckConstraint("duration_ms >= 0", name="ck_stage_timings_duration"),
+        Index("ix_stage_timings_deal", "deal_id", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True)
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 

@@ -37,12 +37,30 @@ What we gave up: there is no gunicorn in front of uvicorn yet. One API process i
 Jobs live in the `jobs` table. A worker claims one with:
 
 ```sql
-SELECT ... FROM jobs
-WHERE status = 'queued' AND run_after <= now()
-ORDER BY created_at
+SELECT ... FROM jobs AS candidate
+WHERE candidate.status = 'queued' AND candidate.run_after <= now()
+  AND NOT (
+    candidate.kind = 'evaluate_policy' AND EXISTS (
+      SELECT 1 FROM jobs AS upstream
+      WHERE upstream.deal_id = candidate.deal_id
+        AND upstream.kind = 'calculate'
+        AND upstream.status IN ('queued', 'running')
+    )
+  )
+  AND NOT (
+    candidate.kind = 'render_outputs' AND EXISTS (
+      SELECT 1 FROM jobs AS upstream
+      WHERE upstream.deal_id = candidate.deal_id
+        AND upstream.kind IN ('calculate', 'evaluate_policy')
+        AND upstream.status IN ('queued', 'running')
+    )
+  )
+ORDER BY candidate.created_at, candidate.id
 FOR UPDATE SKIP LOCKED
 LIMIT 1
 ```
+
+A shared `created_at` used to be broken by `jobs.id`. Those ids are random. A correction that queued calculation and policy in one transaction therefore sometimes ran policy first. Policy rendered the corrected field against the previous calculations, and the calculation that followed queued a second policy run and a second file. Policy now stays queued until that deal's calculation is finished, and a render stays queued until calculation and policy are both finished. The render reads the snapshot when it runs, so a row that was queued early still writes the settled version. A second render of the same deal version, policy version, and template version is an idempotent replay.
 
 The claim is committed before the PDF is read. The row lock is not held during parsing, so a slow OCR cannot pin a database connection. If the worker dies, the row stays `running` until `JOB_VISIBILITY_TIMEOUT_SECONDS` (default five minutes). Another worker then treats that as a failed attempt and either schedules a retry or marks the job failed. When the original worker wakes up late, its success update is conditional on still owning the lease (`status = running` and `locked_by` is still itself). If it lost the lease, it throws away the pages it was about to write.
 
@@ -54,7 +72,7 @@ Retries: a transient error goes back to `queued` with `run_after = now + backoff
 
 The job row is the current state. `audit_events` is the history. Resetting `attempt` on a manual retry does not erase the earlier `job.running` and `job.failed` rows.
 
-`parse_document`, `extract_fields`, `calculate`, and `evaluate_policy` have handlers. A successful parse of an evidence document enqueues extraction. A successful extraction enqueues calculation. A successful calculation enqueues policy evaluation, including when the calculation itself was an idempotent replay, so a new deal input or a pack change still gets a policy job. `render_outputs` stays in the check constraint and fails closed. An unknown kind must not sit in `queued` forever looking healthy.
+`parse_document`, `extract_fields`, `calculate`, `evaluate_policy`, and `render_outputs` have handlers. A successful parse of an evidence document enqueues extraction. A successful extraction enqueues calculation. A successful calculation enqueues policy evaluation, including when the calculation itself was an idempotent replay, so a new deal input or a pack change still gets a policy job. Policy evaluation, including a replay, enqueues `render_outputs`. An approval does too. An unknown kind must not sit in `queued` forever looking healthy.
 
 Only `parse_document` changes `ingestion_status`. A later extract or calculate job must not mark a parsed document as parsing, failed, or requeued.
 
@@ -102,9 +120,11 @@ A financial table is recognised only when the header and the data rows are on th
 
 `0003_policy_review` adds `policy_runs`, `deal_inputs`, and `exception_comments`. It extends `policy_checks` with the compliance-record columns (run, comparator, unit, applicability, lineage, reason, details, `is_current`) and adds `approvals.is_current`. Approval decisions gain `draft` and `in_review`. `pending` stays legal so a row written before this workflow still loads. The API writes `draft`, `in_review`, `approved`, and `rejected`.
 
-The running path writes `policy_checks`, `policy_runs`, `deal_inputs`, `exception_comments`, and `approvals`. It still does not write `output_artifacts`. The first evaluation of the sample pack inserts that pack into `policy_packs`. Excel and the IC note are still not rendered.
+`0004_outputs` adds `output_templates`, `ic_note_sections`, and `stage_timings`. It extends `output_artifacts` with the template, the policy version, the deal version, and the file checksum. Page text may be `tabular`. Exception status gains `superseded`: `resolved_at` and a rationale are set, and `resolved_by` stays null. That is not a human resolution.
 
-An extracted field must have a value, and it must cite a page or a section. A calculation with `exception_status = none` must have a numeric result. An open exception cannot carry a resolution. A resolved exception must name a person and a rationale. An approval that says `approved` or `rejected` must name the approver and the time. A pending approval must not.
+The running path writes policy rows, deal inputs, approvals, rendered files, IC-note sections, and stage timings. The first evaluation of the sample pack inserts that pack into `policy_packs`.
+
+An extracted field must have a value, and it must cite a page or a section. A calculation with `exception_status = none` must have a numeric result. An open exception cannot carry a resolution. A resolved or waived exception must name a person and a rationale. A superseded exception must not name a person. An approval that says `approved` or `rejected` must name the approver and the time. A pending approval must not.
 
 Money-like columns are `NUMERIC(24, 6)`. Floats are not a place to put crore. Canonical money is INR in rupees. One crore is 10,000,000. One lakh is 100,000. The printed scale stays on the row. Quantities round half up to six decimal places, which is the scale of the column.
 
@@ -224,11 +244,11 @@ A compliance test record stores the rule, the policy clause text, the threshold,
 
 ## Exceptions and approval
 
-Exception kinds are `missing_field`, `conflict`, `stale_market`, `unsupported_calculation`, `low_confidence`, and `policy_breach`. A policy failure is critical. A manual review is critical only for one of the seven mandatory rules. A conditional result is non-critical. A limit-rule manual review is non-critical. Re-running evaluation does not insert a second open row with the same dedup key, and it does not close an exception that a later run would no longer raise. Closing names a person and a rationale.
+Exception kinds are `missing_field`, `conflict`, `stale_market`, `unsupported_calculation`, `low_confidence`, and `policy_breach`. A policy failure is critical. A manual review is critical only for one of the seven mandatory rules. A conditional result is non-critical. A limit-rule manual review is non-critical. Re-running evaluation does not insert a second open row with the same dedup key. When the later pass no longer raises that key, the open row is marked `superseded`. It is not deleted, and it is not a human close: `resolved_by` stays null. A person still resolves or waives, and that close names the person and a rationale. A policy replay returns before this step, so it does not supersede.
 
 The source hierarchy is configurable (`SOURCE_HIERARCHY`). The default order matches the ranks frozen by earlier releases: RHP, official exchange, issuer or lead-manager filing, anchor, investment policy, exposure summary, approved public snapshots, previous notes, template, other. Ingest stores `source_rank` from that configured order. A conflict stores the hierarchy's suggestion and `applied: false`. The suggestion is never written back as the chosen value. A reviewer resolves a conflict by picking one cited field id and writing a rationale. That inserts a new current field. Both original values stay on their rows.
 
-A correction also inserts a new field (`extractor = human`, confidence 1, `supersedes_field_id`, `correction_reason`). The original `value_numeric` and `value_text` are not updated. The same transaction audits the new version and queues calculation, which queues policy.
+A correction also inserts a new field (`extractor = human`, confidence 1, `supersedes_field_id`, `correction_reason`). The original `value_numeric` and `value_text` are not updated. The same transaction audits the new version and queues calculation. Calculation queues policy after the new calculation rows exist. The correction does not queue policy itself: that job would share the correction's timestamp, and the claim would sometimes run it before the calculation.
 
 Approval statuses written by the API are `draft`, `in_review`, `approved`, and `rejected`. Only an approver (or admin) can approve or reject. The role is checked before the critical-exception gate, so an analyst receives 403 rather than 409. A deal cannot be approved while a critical exception is open. `draft` and `in_review` have a null approver and a null decision time. Deal status is still not advanced by the service.
 
@@ -278,6 +298,32 @@ FastAPI 0.165 turns on OpenTelemetry inside the app. The call it makes does not 
 
 Decimals leave the API as strings. A JSON number would be a float, and the point of `NUMERIC` was to avoid that.
 
+## Anchor files, snapshots, and superseded exceptions
+
+An anchor file is evidence. CSV and XLSX are accepted for `anchor`, `public_snapshot`, and `exchange_snapshot`. An RHP stays PDF. A spreadsheet has no character offsets of its own, so each sheet is rendered to one page (`Sheet: title` and cells joined by ` | `) and the citation points at that text. The same workbook renders the same characters. Citing the xlsx bytes would not give a reviewer a quote they can find.
+
+`captured_at` is not a second column. It is the form name for `source_retrieved_at`, which already feeds the stale-data check and the source rank. Two different clocks on one row would disagree about which snapshot is old.
+
+Anchor formulas are emitted only when at least one anchor amount is cited. A deal with no anchor file does not grow a set of blocked calculations. If any cited amount is unusable, the whole book is blocked. One name is not dropped from the total. Top-5 and top-10 of a shorter book are 100 percent: that is the share of the names that exist. Category mix groups the printed label, not a normalised enum, so "MF" and "mutual fund" stay distinct.
+
+When a later extraction or policy pass no longer raises an open exception, the row is marked `superseded` and an `exception.superseded` audit row is written. The row stays. `resolved_by` stays null. A person still resolves or waives. A policy replay does not supersede, because it does not recompute. A calculation id changes on every recompute, so a formula that is still blocked supersedes the previous row and opens a new one. The history is the point.
+
+The schema version stays `ipo-note-1`. The new field names are optional. A required name would open `missing_field` on every prospectus that has no anchor book, and it would change the extraction idempotency key.
+
+## Rendered outputs
+
+The template is data: a sheet list, a section list, and labels, version `ipo-working@1`. One template serves mainboard and SME. The issue type selects the label. A row in `output_templates` with the same code and version replaces the bundled file. Each artifact stores the template version it used.
+
+The render key is `(deal version, policy version, template version)` per file kind, with a partial unique index. The deal version hashes the current facts, calculations, policy checks, deal inputs, exception statuses, source capture times, and whether the current approval covers that snapshot. A correction or an approval therefore renders a new integer version. The previous file stays in the content-addressed store and stays downloadable. Re-running the same key audits `render.idempotent_replay` and writes nothing new. The worker does not claim that render while a calculation or a policy evaluation for the deal is still queued or running, so the file is the snapshot after those jobs, including when an earlier evaluation had already queued a render.
+
+Calculated workbook cells are Excel formulas that reference the input cells. The engine's decimal sits in the next cell as text, so it does not become a binary float. The parity test recomputes the formula with `Decimal` and quantizes both sides to six places. That is the same arithmetic as the engine. Excel's own binary float can differ in the last place, and this service does not claim those two are identical. A value is labelled `EXTRACTED`, `CALCULATED`, or `NARRATIVE`. A missing figure is the text `not available` or `not applicable`. A real zero stays zero. Deal inputs are labelled `EXTRACTED` with source `deal input` and page `not applicable`, because they were typed by a person and have no prospectus page.
+
+The IC note has ten sections. The recommendation is the sentence that a person writes it. It is not sent to the model. Other sections are drafted from verified facts and calculated results only. The fake provider writes a deterministic paragraph for tests. Every sentence that contains a number must cite `[fact:id]` or `[metric:id]`, and every number must match a stored numeric or an exact digit token from stored text. A rejected draft is replaced by a sentence that contains no digits. The Word file is the draft. The PDF is a reading copy of the same sections. A draft note stays on both until the snapshot is approved.
+
+Stage timings are taken from `jobs.started_at` and `finished_at` for success, failure, and retry. Time to a first draft is the earliest succeeded render finish minus the earliest ingest start. It is a report, not a timer inside the formula engine.
+
+What we gave up: we do not evaluate the workbook with Excel or LibreOffice. We do not stream a model token by token. We do not let a template drop the recommendation section. We do not byte-compare the sample files, because a workbook stores a timestamp even when the core properties are fixed. The samples under `samples/` are a small Northwind working, note, and anchor file so a reviewer can open them.
+
 ## What the next milestone should not undo
 
 - Do not fail an extract job because the prospectus is long. Regex and tables read every page. The model sees bounded windows, and a field that is not found stays missing.
@@ -288,7 +334,9 @@ Decimals leave the API as strings. A JSON number would be a float, and the point
 - Do not pick a value when two sources disagree. Raise an exception and store both candidates.
 - Do not average two values that are inside tolerance. Keep the better source rank.
 - Do not mark a policy check `pass` on a missing, unverified, conflicting, or low-confidence input. That status is `manual_review`. Use `blocked` only when the pack version is unknown or unconfirmed, and then block the overall conclusion as well.
-- Do not put a threshold or an institution's name back into a rule id. Do not auto-close an exception because a later evaluation would not raise it.
+- Do not put a threshold or an institution's name back into a rule id. Do not delete an exception. When a later evaluation no longer raises it, mark it superseded and leave `resolved_by` empty.
+- Do not keep a narrative number that is not a stored fact or metric. Do not let the system write a recommendation.
+- Do not drop an older output version. A new render adds a version. The previous file stays downloadable.
 - Do not apply the source-hierarchy suggestion. Show it, and let a reviewer pick a value.
 - Do not add an approval write that bypasses `approver_id` and `decided_at`.
 - Do not describe confidentiality, rate limiting, or OpenTelemetry as present. They are not.

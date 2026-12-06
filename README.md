@@ -6,7 +6,7 @@ IPOLens helps an analyst or an investment team review an IPO's red herring prosp
 
 The sample issuer in the docs, the tests, and the demo PDF is fictional: **Northwind Sensors Limited**. No real prospectus is shipped.
 
-This repository includes document ingestion, cited field extraction, the deterministic calculation engine, policy evaluation against the bundled sample institutional policy, reviewer corrections, and audit export. Excel and the IC note are not rendered.
+This repository includes document ingestion, cited field extraction, the deterministic calculation engine, policy evaluation against the bundled sample institutional policy, reviewer corrections, audit export, and the rendered IPO working and IC note.
 
 ## What this release does
 
@@ -20,7 +20,11 @@ This repository includes document ingestion, cited field extraction, the determi
 
 **Policy evaluation.** A successful calculation queues `evaluate_policy`. The job compares the deal's current fields, current formula results, and recorded deal inputs with a versioned pack. The bundled pack is the **sample institutional policy**. Each check is `pass`, `fail`, `conditional`, or `manual_review`. A missing, unverified, conflicting, or low-confidence input is `manual_review` and is never a pass. An unknown or unconfirmed pack version sets the overall conclusion and every check to `blocked`. The same deal, pack version, and input snapshot do not insert a second conclusion.
 
-**Review.** A reviewer can comment, pick one side of a conflict (with a rationale), or correct a value (with a reason). A correction inserts a new field row. The extracted number stays on the original row. Calculation and policy then run again. An approver can set the decision to `approved` or `rejected`. Approval is refused while a critical exception is still open. Analysts and reviewers cannot approve.
+**Review.** A reviewer can comment, pick one side of a conflict (with a rationale), or correct a value (with a reason). A correction inserts a new field row. The extracted number stays on the original row. The correction queues calculation, and that job queues policy once the new calculation rows are stored. A render waits until both have finished. An approver can set the decision to `approved` or `rejected`. Approval is refused while a critical exception is still open. Analysts and reviewers cannot approve. When a later evaluation no longer raises an open exception, the row is marked `superseded`. It is not deleted, and `resolved_by` stays empty. A person still resolves or waives.
+
+**Anchor book and market snapshots.** An anchor allocation file (PDF, CSV, or XLSX) yields each anchor's name, category, shares, amount, and lock-in, with a citation into the stored page text. The engine then computes the anchor portion of the issue and of the QIB portion, top-5 and top-10 concentration, and the category mix. A public or exchange snapshot is a source with a capture time. The form accepts `captured_at` or `source_retrieved_at`. They are the same clock. A snapshot older than `MARKET_DATA_MAX_AGE_HOURS` opens `stale_market`. A newer current snapshot supersedes that row.
+
+**Outputs.** After policy evaluation, and again after an approval, the worker runs `render_outputs`. The job is idempotent on the deal version, the policy version, and the template version. The IPO working is an Excel file whose calculated cells are formulas. The cell beside each formula holds the engine's decimal. The IC note is a Word draft, with a PDF reading copy. Narrative comes from the configured model provider and may use only stored facts and calculated results. A sentence that contains a number must cite one, and a number that is not stored is rejected. The recommendation section is left for a person. Until a person approves the snapshot, the files carry a draft note. A correction renders a new version. Older files stay downloadable. `GET /v1/deals/{id}/outputs` lists them. `GET /v1/outputs/{id}/download` returns one. Analysts queue a render. Every authenticated role can list and download. `GET /v1/deals/{id}/timings` reports how long ingest, extract, calc, policy, and render took, and the time to the first succeeded render.
 
 **Audit and roles.** Every state change appends a row to `audit_events` in the same transaction. The database rejects updates and deletes on that table. A deal's trail exports as JSON and CSV, with the source file, page or section, original value, revised value, actor, action, rationale, timestamp, before, after, and version. Callers authenticate with an API key. Roles are `admin`, `analyst`, `reviewer`, and `approver`. Analysts and admins upload and queue work. Reviewers cannot upload or queue extraction. Everyone authenticated can read.
 
@@ -50,9 +54,6 @@ flowchart TB
     Blob[Object storage]
     Policy[Policy evaluation]
     Human[Reviewer correction and approval]
-  end
-
-  subgraph later [Later]
     Render[Excel working and IC note]
   end
 
@@ -74,7 +75,7 @@ flowchart TB
   DB --> Render
 ```
 
-A parsed evidence document continues on its own. The worker enqueues extraction, then calculation, then policy evaluation. `render_outputs` is still rejected so an Excel or IC-note job cannot sit in the queue looking healthy.
+A parsed evidence document continues on its own. The worker enqueues extraction, then calculation, then policy evaluation, then `render_outputs`. An unknown job kind still fails closed.
 
 ```mermaid
 sequenceDiagram
@@ -92,7 +93,9 @@ sequenceDiagram
   Worker->>DB: formula results, blocked when an input is unusable
   Worker->>DB: queue evaluate_policy
   Worker->>DB: compliance records, manual review when an input is uncertain
-  Client->>API: GET fields, calculations, policy checks, exception report
+  Worker->>DB: queue render_outputs
+  Worker->>DB: workbook, IC note, section records, audit
+  Client->>API: GET fields, calculations, policy checks, outputs, timings
 ```
 
 ## Run it
@@ -309,8 +312,10 @@ See `.env.example`.
 - There is no rate limiting.
 - OpenTelemetry stays off. FastAPI's built-in telemetry is disabled because it does not match the installed package.
 - Bedrock and Gemini transports exist. CI uses the fake provider only. Those transports are not called against a live service here.
-- Excel and the IC note are not rendered. `render_outputs` fails closed.
-- An open exception is not closed because a later evaluation passes. A person closes it, with a rationale.
+- The system does not write a recommendation. The recommendation section stays blank of a decision.
+- A narrative number that is not a stored fact or metric is rejected. The draft is replaced by a sentence with no number.
+- An exception is not deleted when a later evaluation no longer raises it. The row becomes `superseded`.
+- Older output versions are kept. A new render does not replace the stored file.
 - RoCE needs a cited EBIT. Free float needs cited public shares. Fresh-issue share count is a cited field, not amount divided by price. A printed percent that does not match the share count is stored as printed and is not auto-reconciled.
 - A fact that matches neither a known heading nor the group's keywords is left missing. The model is not shown the rest of the prospectus to compensate.
 - The Bedrock transport speaks the Anthropic messages API only.
