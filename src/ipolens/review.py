@@ -341,6 +341,7 @@ def record_approval(
     comment: str | None,
     now: datetime,
     request_id: str | None,
+    settings: object | None = None,
 ) -> Approval:
     if decision not in APPROVAL_STATUSES:
         raise BadRequest("approval status must be draft, in_review, approved, or rejected")
@@ -387,6 +388,16 @@ def record_approval(
         request_id=request_id,
         occurred_at=now,
     )
+    if settings is not None:
+        from ipolens.render_job import enqueue_render
+
+        enqueue_render(
+            session,
+            deal_id=deal.id,
+            settings=settings,  # type: ignore[arg-type]
+            now=now,
+            request_id=request_id,
+        )
     return approval
 
 

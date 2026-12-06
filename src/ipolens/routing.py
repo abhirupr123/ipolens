@@ -27,6 +27,7 @@ SECTION_TITLES: tuple[str, ...] = (
     "Basis for Issue Price",
     "Risk Factors",
     "Offer Document Summary",
+    "Anchor Allocation",
 )
 
 _CHARS_PER_TOKEN = 4
@@ -59,6 +60,7 @@ FIELD_GROUPS: tuple[FieldGroup, ...] = (
             "price_band_upper",
             "lot_size",
             "issue_size",
+            "qib_portion",
             "fresh_issue",
             "offer_for_sale",
             "issue_open_date",
@@ -70,6 +72,7 @@ FIELD_GROUPS: tuple[FieldGroup, ...] = (
             "price band",
             "lot size",
             "issue size",
+            "qib portion",
             "fresh issue",
             "offer for sale",
             "issue opens",
@@ -129,6 +132,25 @@ FIELD_GROUPS: tuple[FieldGroup, ...] = (
         ("key_risk_factor",),
         ("Risk Factors",),
         ("risk factor", "key risk"),
+    ),
+    FieldGroup(
+        "anchors",
+        (
+            "anchor_name",
+            "anchor_category",
+            "anchor_shares",
+            "anchor_amount",
+            "anchor_lock_in",
+            "anchor_lock_in_note",
+        ),
+        ("Anchor Allocation",),
+        ("anchor investor", "anchor allocation", "anchor lock-in", "lock-in"),
+    ),
+    FieldGroup(
+        "market_snapshot",
+        ("subscription_times",),
+        ("Offer Document Summary",),
+        ("subscription", "times subscribed"),
     ),
 )
 

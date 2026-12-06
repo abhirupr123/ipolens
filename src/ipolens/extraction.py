@@ -11,11 +11,13 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ipolens.anchor import extract_anchor_table
 from ipolens.audit import record_audit
 from ipolens.citations import citation_matches
 from ipolens.config import Settings
 from ipolens.domain import hierarchy_names, suggest_candidate
 from ipolens.errors import PermanentJobError
+from ipolens.exceptions_flow import supersede_conflicts, supersede_missing_fields
 from ipolens.extractors import (
     Candidate,
     PageText,
@@ -52,6 +54,7 @@ def extract_candidates(
     # Deterministic extractors always see every page. Length is not a limit.
     found = extract_regex(pages)
     found.extend(extract_tables(pages))
+    found.extend(extract_anchor_table(pages))
     found_names = {item.field_name for item in found}
     missing = [spec for spec in SPECS_BY_NAME.values() if spec.repeating or spec.name not in found_names]
     provider = build_llm(
@@ -165,6 +168,19 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
         session, document.deal_id, schema_version, now, hierarchy=settings.source_hierarchy
     )
     missing = note_missing_fields(session, document, schema_version, now)
+    supersede_missing_fields(
+        session,
+        deal_id=document.deal_id,
+        schema_version=schema_version,
+        now=now,
+        request_id=job.request_id,
+    )
+    supersede_conflicts(
+        session,
+        deal_id=document.deal_id,
+        now=now,
+        request_id=job.request_id,
+    )
     run = ExtractionRun(
         deal_id=document.deal_id,
         document_id=document.id,
@@ -232,9 +248,9 @@ def note_missing_fields(
 ) -> list[ExceptionReport]:
     """A schema field with no current row is missing. The calculation stays blocked.
 
-    An open missing_field for the same name is not opened again. Closing it
-    takes a person, so a later document that supplies the value leaves the
-    earlier exception in place.
+    An open missing_field for the same name is not opened again. When a later
+    document supplies the value, the open row is marked superseded. It is not
+    deleted, and it is not resolved: resolution still names a person.
     """
     present = set(
         session.scalars(
@@ -258,7 +274,7 @@ def note_missing_fields(
     }
     opened: list[ExceptionReport] = []
     for spec in FIELD_SPECS:
-        if spec.name in present or spec.name in already:
+        if not spec.required or spec.name in present or spec.name in already:
             continue
         row = ExceptionReport(
             deal_id=document.deal_id,
@@ -421,6 +437,7 @@ def _open_conflict(
         status="open",
         summary=f"{rows[0].field_name} disagrees across cited sources",
         details={
+            "dedup_key": f"conflict:{key}:{','.join(candidate_ids)}",
             "field_key": key,
             "field_name": rows[0].field_name,
             "period": rows[0].period,

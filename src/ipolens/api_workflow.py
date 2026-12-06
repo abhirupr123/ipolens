@@ -340,6 +340,7 @@ def post_approval(
         comment=body.comment,
         now=utcnow(),
         request_id=request.state.request_id,
+        settings=request.app.state.settings,
     )
     session.commit()
     return approval

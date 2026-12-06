@@ -58,10 +58,9 @@ JOB_KINDS: tuple[str, ...] = (
     "render_outputs",
 )
 
-# render_outputs stays in the check constraint and fails closed.
-# Policy evaluation is implemented. Excel and the IC note are not.
+# Every queued kind has a handler. An unknown kind still fails closed.
 IMPLEMENTED_JOB_KINDS: frozenset[str] = frozenset(
-    {"parse_document", "extract_fields", "calculate", "evaluate_policy"}
+    {"parse_document", "extract_fields", "calculate", "evaluate_policy", "render_outputs"}
 )
 
 DEAL_INPUT_NAMES: tuple[str, ...] = (

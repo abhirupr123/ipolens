@@ -214,7 +214,7 @@ def test_a_second_worker_skips_a_locked_job(client):
         rival.close()
 
 
-def test_unimplemented_job_kind_fails_closed(client, db):
+def test_render_outputs_job_succeeds_for_an_empty_deal(client, db):
     created = client.post("/v1/deals", json=deal_body(), headers=auth_headers("analyst"))
     deal_id = UUID(created.json()["id"])
     job = Job(
@@ -229,13 +229,12 @@ def test_unimplemented_job_kind_fails_closed(client, db):
     db.add(job)
     db.commit()
     result = run_once(get_settings(), now=T0, worker_id="worker-a")
-    assert result.outcome == "failed"
+    assert result.outcome == "succeeded", result
     db.expire_all()
     stored = db.get(Job, job.id)
     assert stored is not None
-    assert stored.status == "failed"
-    assert stored.last_error is not None
-    assert "unsupported job kind" in stored.last_error
+    assert stored.status == "succeeded"
+    assert stored.last_error is None
 
 
 def _assert_job(job_id, *, status, attempt, run_after):

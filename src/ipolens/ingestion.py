@@ -39,6 +39,7 @@ def ingest_document(
     filename: str,
     data: bytes,
     document_type: str,
+    content_type: str = "application/pdf",
     confidentiality: str,
     source_owner: str | None,
     source_retrieved_at: datetime | None,
@@ -48,7 +49,7 @@ def ingest_document(
     request_id: str | None,
 ) -> IngestResult:
     digest = hashlib.sha256(data).hexdigest()
-    storage_uri = store.put(digest, data, "application/pdf")
+    storage_uri = store.put(digest, data, content_type)
     for _ in range(3):
         existing = _by_checksum(session, deal.id, digest)
         if existing is not None:
@@ -63,6 +64,7 @@ def ingest_document(
                 storage_uri=storage_uri,
                 byte_size=len(data),
                 document_type=document_type,
+                content_type=content_type,
                 confidentiality=confidentiality,
                 source_owner=source_owner,
                 source_retrieved_at=source_retrieved_at,
@@ -128,6 +130,7 @@ def _create(
     storage_uri: str,
     byte_size: int,
     document_type: str,
+    content_type: str,
     confidentiality: str,
     source_owner: str | None,
     source_retrieved_at: datetime | None,
@@ -158,7 +161,7 @@ def _create(
         deal_id=deal.id,
         document_type=document_type,
         filename=filename,
-        content_type="application/pdf",
+        content_type=content_type,
         sha256=digest,
         version=version,
         version_date=version_date,

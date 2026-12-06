@@ -12,7 +12,7 @@ blocks the overall conclusion and does not mark a rule pass.
 import hashlib
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from ipolens.audit import record_audit
 from ipolens.config import Settings
 from ipolens.domain import TIMESTAMP_REQUIRED_TYPES
+from ipolens.exceptions_flow import POLICY_EXCEPTION_KINDS, supersede_policy_exceptions
 from ipolens.field_schema import NUMERIC_KINDS, SPECS_BY_NAME, fact_key
 from ipolens.models import (
     Calculation,
@@ -105,6 +106,7 @@ def handle_evaluate_policy(session: Session, job: Job, settings: Settings, store
             "policy_run_id": str(existing.id),
         }
         session.flush()
+        _queue_render(session, job, settings)
         return
 
     threshold = Decimal(settings.low_confidence_below)
@@ -177,6 +179,7 @@ def handle_evaluate_policy(session: Session, job: Job, settings: Settings, store
         now=now,
         low_confidence_below=threshold,
         max_age=timedelta(hours=settings.market_data_max_age_hours),
+        request_id=job.request_id,
     )
     for item in opened:
         record_audit(
@@ -219,6 +222,19 @@ def handle_evaluate_policy(session: Session, job: Job, settings: Settings, store
         "policy_run_id": str(run.id),
     }
     session.flush()
+    _queue_render(session, job, settings)
+
+
+def _queue_render(session: Session, job: Job, settings: Settings) -> None:
+    from ipolens.render_job import enqueue_render
+
+    enqueue_render(
+        session,
+        deal_id=job.deal_id,
+        settings=settings,
+        now=utcnow(),
+        request_id=job.request_id,
+    )
 
 
 def resolve_pack(
@@ -373,8 +389,10 @@ def open_policy_exceptions(
     now: object,
     low_confidence_below: Decimal,
     max_age: timedelta,
+    request_id: str | None = None,
 ) -> list[ExceptionReport]:
     opened: list[ExceptionReport] = []
+    live: dict[str, set[str]] = {kind: set() for kind in POLICY_EXCEPTION_KINDS}
     for check in checks:
         if check.status in {"pass", "blocked"}:
             continue
@@ -382,6 +400,8 @@ def open_policy_exceptions(
             severity = "critical"
         else:
             severity = "non_critical"
+        policy_details = {"dedup_key": f"policy:{check.rule_code}:{check.status}"}
+        live["policy_breach"].add(str(policy_details["dedup_key"]))
         opened.extend(
             _open_once(
                 session,
@@ -390,7 +410,7 @@ def open_policy_exceptions(
                 severity=severity,
                 summary=f"{check.rule_code} is {check.status}",
                 details={
-                    "dedup_key": f"policy:{check.rule_code}:{check.status}",
+                    **policy_details,
                     "rule_code": check.rule_code,
                     "status": check.status,
                     "reason": check.reason,
@@ -405,6 +425,8 @@ def open_policy_exceptions(
         if calculation.exception_status == "none":
             continue
         severity = "critical" if calculation.formula_id in CRITICAL_FORMULAS else "non_critical"
+        calc_key = f"calculation:{calculation.id}:{calculation.exception_status}"
+        live["unsupported_calculation"].add(calc_key)
         opened.extend(
             _open_once(
                 session,
@@ -413,7 +435,7 @@ def open_policy_exceptions(
                 severity=severity,
                 summary=f"{calculation.formula_id} is {calculation.exception_status}",
                 details={
-                    "dedup_key": f"calculation:{calculation.id}:{calculation.exception_status}",
+                    "dedup_key": calc_key,
                     "formula_id": calculation.formula_id,
                     "exception_status": calculation.exception_status,
                     "reason": calculation.blocked_reason,
@@ -430,6 +452,8 @@ def open_policy_exceptions(
         spec = SPECS_BY_NAME.get(field.field_name)
         numeric_or_rating = spec is not None and spec.kind in NUMERIC_KINDS | {"rating"}
         severity = "critical" if numeric_or_rating else "non_critical"
+        low_key = f"low_confidence:{field.id}"
+        live["low_confidence"].add(low_key)
         opened.extend(
             _open_once(
                 session,
@@ -438,7 +462,7 @@ def open_policy_exceptions(
                 severity=severity,
                 summary=f"{field.field_name} is below the confidence floor",
                 details={
-                    "dedup_key": f"low_confidence:{field.id}",
+                    "dedup_key": low_key,
                     "field_id": str(field.id),
                     "field_name": field.field_name,
                     "confidence": format(field.confidence, "f"),
@@ -447,7 +471,10 @@ def open_policy_exceptions(
                 now=now,
             )
         )
-    moment = now if hasattr(now, "tzinfo") else utcnow()
+    if isinstance(now, datetime):
+        moment = now
+    else:
+        moment = utcnow()
     for document in documents:
         if not document.is_current or document.document_type not in TIMESTAMP_REQUIRED_TYPES:
             continue
@@ -456,6 +483,8 @@ def open_policy_exceptions(
         age = moment - document.source_retrieved_at  # type: ignore[operator]
         if age <= max_age:
             continue
+        stale_key = f"stale:{document.id}"
+        live["stale_market"].add(stale_key)
         opened.extend(
             _open_once(
                 session,
@@ -464,7 +493,7 @@ def open_policy_exceptions(
                 severity="critical",
                 summary=f"{document.document_type} snapshot is older than the configured age",
                 details={
-                    "dedup_key": f"stale:{document.id}",
+                    "dedup_key": stale_key,
                     "document_id": str(document.id),
                     "document_type": document.document_type,
                     "source_retrieved_at": document.source_retrieved_at.isoformat(),
@@ -474,6 +503,13 @@ def open_policy_exceptions(
                 now=now,
             )
         )
+    supersede_policy_exceptions(
+        session,
+        deal_id=deal_id,
+        live_keys=live,
+        now=moment,
+        request_id=request_id,
+    )
     return opened
 
 

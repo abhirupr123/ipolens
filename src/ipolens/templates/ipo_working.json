@@ -1,0 +1,86 @@
+{
+  "code": "ipo-working",
+  "version": "1",
+  "name": "IPO working",
+  "description": "One template for a mainboard or SME IPO. The issue type changes labels. The sheet list and the section list stay the same.",
+  "sheets": [
+    "Summary",
+    "Issue Details",
+    "Extracted Data",
+    "Financials",
+    "Valuation and Peers",
+    "Anchor Analysis",
+    "Limits and Headroom",
+    "Policy Tests",
+    "Exceptions",
+    "Sources",
+    "Audit"
+  ],
+  "sections": [
+    {
+      "name": "Executive Summary",
+      "fields": ["issue_size", "fresh_issue", "offer_for_sale", "price_band_lower", "price_band_upper", "lot_size"],
+      "metrics": ["post_issue_mcap_lower", "post_issue_mcap_upper", "post_issue_free_float_pct", "fresh_issue_share_pct"]
+    },
+    {
+      "name": "Company and Industry Profile",
+      "fields": ["objects_of_the_issue", "listing_exchanges", "credit_rating"],
+      "metrics": []
+    },
+    {
+      "name": "Issue Details",
+      "fields": ["issue_size", "fresh_issue", "offer_for_sale", "price_band_lower", "price_band_upper", "lot_size", "issue_open_date", "issue_close_date", "pre_issue_shares", "fresh_issue_shares", "qib_portion"],
+      "metrics": ["post_issue_shares"]
+    },
+    {
+      "name": "Financial Analysis",
+      "fields": ["revenue", "ebitda", "ebit", "pat", "net_worth", "total_borrowings", "cash"],
+      "metrics": ["ebitda_margin", "pat_margin", "revenue_cagr_3y", "pat_cagr_3y", "ronw", "roce", "debt_equity"]
+    },
+    {
+      "name": "Strengths",
+      "fields": ["objects_of_the_issue"],
+      "metrics": ["revenue_cagr_3y", "pat_cagr_3y", "ebitda_margin", "ronw"]
+    },
+    {
+      "name": "Risks",
+      "fields": ["key_risk_factor"],
+      "metrics": ["debt_equity"]
+    },
+    {
+      "name": "Valuation",
+      "fields": ["peer_pe", "peer_ev_ebitda", "peer_pb", "price_band_lower", "price_band_upper"],
+      "metrics": ["pe_lower", "pe_upper", "ev_ebitda_lower", "ev_ebitda_upper", "pb_lower", "pb_upper", "peer_pe_median", "peer_ev_ebitda_median", "peer_pb_median", "pe_premium_to_peer_median_lower", "pe_premium_to_peer_median_upper"]
+    },
+    {
+      "name": "Anchor Assessment",
+      "fields": ["anchor_name", "anchor_category", "anchor_shares", "anchor_amount", "anchor_lock_in", "anchor_lock_in_note", "qib_portion"],
+      "metrics": ["anchor_total_amount", "anchor_portion_of_issue_pct", "anchor_portion_of_qib_pct", "anchor_top5_concentration_pct", "anchor_top10_concentration_pct", "anchor_category_mix"]
+    },
+    {
+      "name": "Compliance Status",
+      "fields": [],
+      "metrics": [],
+      "policy": true
+    },
+    {
+      "name": "Recommendation",
+      "fields": [],
+      "metrics": [],
+      "recommendation": true
+    }
+  ],
+  "labels": {
+    "unavailable": "not available",
+    "not_applicable": "not applicable",
+    "draft_watermark": "DRAFT - not approved. A person decides. The system does not recommend.",
+    "approved_note": "A person approved this working. The system does not recommend.",
+    "ai_narrative": "AI-generated narrative. Every number cites a stored fact or metric.",
+    "recommendation_blank": "Recommendation:",
+    "system_recommendation": "A person writes the recommendation. The system does not recommend.",
+    "issue_type_mainboard": "Mainboard",
+    "issue_type_sme": "SME",
+    "no_figures": "No cited figures are stored for this section.",
+    "narrative_rejected": "Narrative was rejected because a number did not match a stored fact or metric."
+  }
+}

@@ -29,8 +29,10 @@ from ipolens.domain import EXTRACTABLE_DOCUMENT_TYPES
 from ipolens.errors import Conflict, NotFound, PermanentJobError
 from ipolens.field_schema import SCHEMA_VERSION
 from ipolens.models import Document, Job, Page, User, utcnow
-from ipolens.parsing import build_ocr, parse_pdf
+from ipolens.parsing import build_ocr
 from ipolens.storage import ObjectStore, build_store
+from ipolens.tabular import parse_upload
+from ipolens.timing import record_stage
 
 Handler = Callable[[Session, Job, Settings, ObjectStore], None]
 
@@ -262,6 +264,7 @@ def _fail_or_requeue(
         request_id=job.request_id,
         occurred_at=now,
     )
+    record_stage(session, job, outcome=outcome, finished_at=now)
     _set_document_status(
         session,
         document,
@@ -376,7 +379,7 @@ def handle_parse_document(
         data = store.get(document.storage_key)
     except FileNotFoundError as exc:
         raise PermanentJobError("stored file is missing") from exc
-    parsed = parse_pdf(
+    parsed = parse_upload(
         data,
         ocr=build_ocr(settings.ocr_enabled),
         min_text_chars=settings.ocr_min_text_chars,
@@ -436,6 +439,11 @@ def dispatch(session: Session, job: Job, settings: Settings, store: ObjectStore)
 
         handle_evaluate_policy(session, job, settings, store)
         return
+    if job.kind == "render_outputs":
+        from ipolens.render_job import handle_render
+
+        handle_render(session, job, settings, store)
+        return
     raise PermanentJobError(f"unsupported job kind: {job.kind}")
 
 
@@ -470,6 +478,7 @@ def finalize_success(
         request_id=job.request_id,
         occurred_at=now,
     )
+    record_stage(session, job, outcome="succeeded", finished_at=now)
     _set_document_status(
         session,
         document,

@@ -59,6 +59,9 @@ _LINE_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("post_issue_public_shares", re.compile(rf"Post-issue public shares:\s*{_NUMBER}"), "shares"),
     ("objects_of_the_issue", re.compile(r"Objects of the issue:\s*(.+)"), "text"),
     ("credit_rating", re.compile(r"Credit rating:\s*(.+)"), "text"),
+    ("qib_portion", re.compile(rf"QIB portion:\s*INR\s*{_MONEY}\b"), "money"),
+    ("anchor_lock_in_note", re.compile(r"Anchor lock-in:\s*(.+)"), "text"),
+    ("subscription_times", re.compile(rf"Subscription:\s*{_NUMBER}\s*times\b"), "ratio"),
 )
 
 
@@ -192,6 +195,22 @@ def extract_regex(pages: list[PageText]) -> list[Candidate]:
                             match.group(1),
                             "unit",
                             "count",
+                            page.page_number,
+                            start,
+                            end,
+                            quote,
+                            "regex",
+                        )
+                    )
+                elif kind == "ratio":
+                    found.append(
+                        _numeric_candidate(
+                            name,
+                            None,
+                            None,
+                            match.group(1),
+                            "ratio",
+                            "ratio",
                             page.page_number,
                             start,
                             end,
