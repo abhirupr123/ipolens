@@ -32,6 +32,15 @@ class Settings(BaseSettings):
         "admin:dev-admin-key,analyst:dev-analyst-key,reviewer:dev-reviewer-key,approver:dev-approver-key"
     )
     max_upload_bytes: int = 100 * 1024 * 1024
+    # Comma-separated document types. The first type is the preferred source.
+    source_hierarchy: str = (
+        "rhp,exchange_snapshot,issuer_filing,anchor,policy,exposure_summary,"
+        "public_snapshot,prior_note,template,other"
+    )
+    # Exchange and public snapshots older than this are a stale_market exception.
+    market_data_max_age_hours: int = 168
+    # A cited value below this confidence is manual review, never a pass.
+    low_confidence_below: str = "0.60"
     job_max_attempts: int = 5
     job_backoff_seconds: float = 2.0
     job_backoff_cap_seconds: float = 300.0

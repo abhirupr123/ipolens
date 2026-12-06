@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ipolens.audit import record_audit
 from ipolens.config import Settings
-from ipolens.domain import NON_EVIDENCE_TYPES, SOURCE_RANK
+from ipolens.domain import NON_EVIDENCE_TYPES, rank_for
 from ipolens.errors import Conflict
 from ipolens.jobs import enqueue_parse_job, latest_parse_job
 from ipolens.models import Deal, Document, Job, User, utcnow
@@ -164,7 +164,7 @@ def _create(
         version_date=version_date,
         is_current=True,
         usable_as_evidence=document_type not in NON_EVIDENCE_TYPES,
-        source_rank=SOURCE_RANK[document_type],
+        source_rank=rank_for(document_type, settings.source_hierarchy),
         confidentiality=confidentiality,
         source_owner=source_owner,
         source_retrieved_at=source_retrieved_at,

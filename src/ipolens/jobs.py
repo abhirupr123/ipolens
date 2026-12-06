@@ -431,6 +431,11 @@ def dispatch(session: Session, job: Job, settings: Settings, store: ObjectStore)
 
         handle_calculate(session, job, settings, store)
         return
+    if job.kind == "evaluate_policy":
+        from ipolens.policy_job import handle_evaluate_policy
+
+        handle_evaluate_policy(session, job, settings, store)
+        return
     raise PermanentJobError(f"unsupported job kind: {job.kind}")
 
 

@@ -61,7 +61,7 @@ def test_sample_institutional_policy_names_seven_rules():
     assert pack.code == "sample_institutional"
     assert pack.name == "Sample institutional policy"
     codes = [rule.id for rule in pack.rules]
-    assert codes == [
+    assert codes[:7] == [
         "RATING_FLOOR",
         "POST_ISSUE_MCAP_MIN",
         "PROFITABILITY_YEARS",
@@ -70,6 +70,7 @@ def test_sample_institutional_policy_names_seven_rules():
         "GROUP_CONCENTRATION_MAX",
         "STOP_LOSS_PCT",
     ]
+    assert codes[7:] == ["ISSUER_LIMIT", "ANNUAL_LIMIT", "EXPOSURE_LIMIT"]
     assert "BANK" not in "".join(codes)
     assert all(rule.threshold for rule in pack.rules)
 

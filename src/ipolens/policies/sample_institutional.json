@@ -2,71 +2,141 @@
   "code": "sample_institutional",
   "name": "Sample institutional policy",
   "version": "1",
-  "description": "A bundled example policy pack for an investment team reviewing an IPO. Thresholds and rule ids are data. This pack is not evaluated.",
+  "confirmed": true,
+  "description": "A bundled example policy pack for an investment team reviewing an IPO. Thresholds, clause text, and rule ids are data. The policy engine evaluates a confirmed pack.",
   "rules": [
     {
       "id": "RATING_FLOOR",
       "title": "Minimum credit rating",
+      "clause": "3.1",
+      "clause_text": "The accepted credit rating shall be at least BBB- with a Stable outlook. A rating on positive or negative watch is conditional.",
       "description": "The accepted rating is at least the configured floor, with the configured outlook.",
       "metric": "credit_rating",
       "comparator": "rating_at_least",
       "threshold": "BBB-",
       "outlook": "stable",
-      "unit": "rating"
+      "unit": "rating",
+      "applicability": "Applies to every deal."
     },
     {
       "id": "POST_ISSUE_MCAP_MIN",
       "title": "Post-issue market capitalisation",
-      "description": "Post-issue market capitalisation is at least the configured amount. Compare the lower end of the price band unless the pack says otherwise.",
-      "metric": "post_issue_mcap_lower",
+      "clause": "3.2",
+      "clause_text": "Post-issue market capitalisation shall be at least Rs 2,000 crore at both ends of the price band. The check is conditional when only one end meets the floor.",
+      "description": "Post-issue market capitalisation is at least the configured amount at both ends of the price band.",
+      "metric": "post_issue_mcap",
       "comparator": "gte",
       "threshold": "2000",
-      "unit": "INR crore"
+      "unit": "INR crore",
+      "applicability": "Applies to every deal. Both ends of the price band are read."
     },
     {
       "id": "PROFITABILITY_YEARS",
       "title": "Consecutive profitable years",
-      "description": "Profit after tax was positive in at least the configured number of preceding financial years.",
+      "clause": "3.3",
+      "clause_text": "Profit after tax shall be positive in each of the preceding three financial years.",
+      "description": "Profit after tax was positive in each of the configured number of preceding financial years.",
       "metric": "pat",
       "comparator": "min_positive_years",
       "threshold": "3",
-      "unit": "years"
+      "unit": "years",
+      "applicability": "Applies to every deal."
     },
     {
       "id": "FREE_FLOAT_MIN_PCT",
       "title": "Post-issue free float",
+      "clause": "3.4",
+      "clause_text": "Post-issue free float shall be at least 10 percent.",
       "description": "Post-issue free float is at least the configured percent.",
       "metric": "post_issue_free_float_pct",
       "comparator": "gte",
       "threshold": "10",
-      "unit": "percent"
+      "unit": "percent",
+      "applicability": "Applies to every deal."
     },
     {
       "id": "HOLDING_LIMIT_PCT",
       "title": "Single-name holding limit",
-      "description": "A single holding stays below the configured percent of post-issue capital.",
+      "clause": "3.5",
+      "clause_text": "The institution's holding, measured from the proposed allocation, shall stay below 1 percent of post-issue capital.",
+      "description": "A single holding stays below the configured percent of post-issue capital. The proposed allocation is an input on the deal.",
       "metric": "holding_pct",
       "comparator": "lt",
       "threshold": "1",
-      "unit": "percent"
+      "unit": "percent",
+      "applicability": "Applies to every deal. Absent proposed allocation is manual review."
     },
     {
       "id": "GROUP_CONCENTRATION_MAX",
       "title": "Group or industry concentration",
-      "description": "Allotment to one group or industry stays within the configured amount.",
+      "clause": "3.6",
+      "clause_text": "Allotment to one group or industry, including existing exposure, shall not exceed Rs 50 crore.",
+      "description": "Proposed allocation plus existing group or industry exposure stays within the configured amount.",
       "metric": "group_allotment",
       "comparator": "lte",
       "threshold": "50",
-      "unit": "INR crore"
+      "unit": "INR crore",
+      "applicability": "Applies to every deal. The proposed allocation and existing exposure are inputs on the deal."
     },
     {
       "id": "STOP_LOSS_PCT",
       "title": "Stop-loss from the acquisition price",
-      "description": "A stop-loss is set at the configured percent from the acquisition price.",
-      "metric": "drawdown_from_cost",
+      "clause": "3.7",
+      "clause_text": "A stop-loss shall be set at 5 percent from the allotment or acquisition price, and the trigger price shall be reported.",
+      "description": "The trigger price is the allotment or acquisition price less the configured percent. A pass means the trigger was computed.",
+      "metric": "stop_loss_trigger",
       "comparator": "lte",
       "threshold": "5",
-      "unit": "percent"
+      "unit": "percent",
+      "applicability": "Applies to every deal. The allotment or acquisition price is an input on the deal."
+    },
+    {
+      "id": "ISSUER_LIMIT",
+      "title": "Issuer limit",
+      "clause": "4.1",
+      "clause_text": "The amount already used for the issuer plus the proposed allocation shall stay within the issuer limit.",
+      "description": "Reports limit, used, proposed, headroom, and utilisation for the issuer.",
+      "metric": "issuer_exposure",
+      "comparator": "headroom",
+      "threshold": "100",
+      "unit": "INR crore",
+      "applicability": "Applies when an issuer limit is recorded on the deal.",
+      "watch_utilisation_pct": "90",
+      "limit_input": "issuer_limit",
+      "used_input": "issuer_used",
+      "proposed_input": "proposed_allocation"
+    },
+    {
+      "id": "ANNUAL_LIMIT",
+      "title": "Annual limit",
+      "clause": "4.2",
+      "clause_text": "The amount already used this year plus the proposed allocation shall stay within the annual limit.",
+      "description": "Reports limit, used, proposed, headroom, and utilisation for the year.",
+      "metric": "annual_exposure",
+      "comparator": "headroom",
+      "threshold": "500",
+      "unit": "INR crore",
+      "applicability": "Applies when an annual limit is recorded on the deal.",
+      "watch_utilisation_pct": "90",
+      "limit_input": "annual_limit",
+      "used_input": "annual_used",
+      "proposed_input": "proposed_allocation"
+    },
+    {
+      "id": "EXPOSURE_LIMIT",
+      "title": "Exposure limit",
+      "clause": "4.3",
+      "clause_text": "The amount already used under the exposure limit plus the proposed allocation shall stay within that limit.",
+      "description": "Reports limit, used, proposed, headroom, and utilisation for the exposure limit.",
+      "metric": "exposure_limit",
+      "comparator": "headroom",
+      "threshold": "200",
+      "unit": "INR crore",
+      "applicability": "Applies when an exposure limit is recorded on the deal.",
+      "watch_utilisation_pct": "90",
+      "limit_input": "exposure_limit",
+      "used_input": "exposure_used",
+      "proposed_input": "proposed_allocation"
     }
   ]
 }

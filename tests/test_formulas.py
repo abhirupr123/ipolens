@@ -107,6 +107,13 @@ def test_peer_median_and_premium():
     assert formulas.premium_to_median(Decimal("42.125"), Decimal("27.5")) == Decimal("53.181818")
 
 
+def test_ev_to_ebitda_divides_the_unrounded_enterprise_value():
+    # 1/3 + 1/3 is 2/3. Divided by 1/3 that is exactly 2.
+    # Quantizing 2/3 to six places first yields 0.666667 / (1/3) = 2.000001.
+    third = Decimal(1) / Decimal(3)
+    assert formulas.ev_to_ebitda(third, third, Decimal(0), third) == Decimal("2.000000")
+
+
 def test_formula_modules_do_not_call_a_model():
     from pathlib import Path
 
