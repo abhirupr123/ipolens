@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ipolens.audit import record_audit
 from ipolens.citations import citation_matches
 from ipolens.config import Settings
+from ipolens.domain import hierarchy_names, suggest_candidate
 from ipolens.errors import PermanentJobError
 from ipolens.extractors import (
     Candidate,
@@ -160,7 +161,9 @@ def handle_extract_fields(session: Session, job: Job, settings: Settings, store:
         session.add(_field_row(document, page, candidate, status, schema_version, now))
         written += 1
     session.flush()
-    conflicts = apply_conflicts(session, document.deal_id, schema_version, now)
+    conflicts = apply_conflicts(
+        session, document.deal_id, schema_version, now, hierarchy=settings.source_hierarchy
+    )
     missing = note_missing_fields(session, document, schema_version, now)
     run = ExtractionRun(
         deal_id=document.deal_id,
@@ -279,6 +282,7 @@ def apply_conflicts(
     deal_id: uuid.UUID,
     schema_version: str,
     now: datetime,
+    hierarchy: str | None = None,
 ) -> list[ExceptionReport]:
     rows = list(
         session.scalars(
@@ -307,7 +311,7 @@ def apply_conflicts(
                 current.append(_supersede_conflict(session, row, now))
             else:
                 current.append(row)
-        exception = _open_conflict(session, deal_id, key, current, documents, now)
+        exception = _open_conflict(session, deal_id, key, current, documents, now, hierarchy)
         if exception is not None:
             opened.append(exception)
     return opened
@@ -377,6 +381,7 @@ def _open_conflict(
     rows: list[ExtractedField],
     documents: dict[uuid.UUID, Document],
     now: datetime,
+    hierarchy: str | None = None,
 ) -> ExceptionReport | None:
     candidate_ids = sorted(str(row.id) for row in rows)
     existing = session.scalars(
@@ -408,6 +413,7 @@ def _open_conflict(
                 "page_number": row.citation_page_number,
             }
         )
+    suggestion = suggest_candidate(candidates, hierarchy)
     opened = ExceptionReport(
         deal_id=deal_id,
         kind="conflict",
@@ -422,6 +428,15 @@ def _open_conflict(
             "schema_version": rows[0].schema_version,
             "candidate_ids": candidate_ids,
             "candidates": candidates,
+            "source_hierarchy": list(hierarchy_names(hierarchy)),
+            "suggestion": None
+            if suggestion is None
+            else {
+                "field_id": suggestion.get("field_id"),
+                "document_type": suggestion.get("document_type"),
+                "source_rank": suggestion.get("source_rank"),
+                "applied": False,
+            },
         },
         related_document_id=rows[0].document_id,
         related_field_id=rows[0].id,

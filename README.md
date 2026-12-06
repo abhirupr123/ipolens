@@ -6,7 +6,7 @@ IPOLens helps an analyst or an investment team review an IPO's red herring prosp
 
 The sample issuer in the docs, the tests, and the demo PDF is fictional: **Northwind Sensors Limited**. No real prospectus is shipped.
 
-This repository includes document ingestion, cited field extraction, and the deterministic calculation engine. Investment-policy evaluation, the exception workflow, and the Excel / IC-note renderers are designed and not run.
+This repository includes document ingestion, cited field extraction, the deterministic calculation engine, policy evaluation against the bundled sample institutional policy, reviewer corrections, and audit export. Excel and the IC note are not rendered.
 
 ## What this release does
 
@@ -18,9 +18,11 @@ This repository includes document ingestion, cited field extraction, and the det
 
 **Calculations.** A successful extraction queues `calculate`. The engine is pure Python `Decimal`. Each result stores a formula id and version, the input field ids, the inputs used, and the output. If an input is missing, unverified, or in conflict, the result is `blocked` with a reason and no number. The engine does not guess.
 
-**Policy pack, not yet evaluated.** The seven checks an investment team often wants — rating, post-issue market cap, three-year profitability, free float, a single-name holding limit, group concentration, and a stop-loss — ship as the bundled **sample institutional policy**. Rule ids and thresholds are data in JSON. `GET /v1/policy-packs/sample-institutional` returns that document with `evaluated: false`. Nothing writes a `policy_checks` row.
+**Policy evaluation.** A successful calculation queues `evaluate_policy`. The job compares the deal's current fields, current formula results, and recorded deal inputs with a versioned pack. The bundled pack is the **sample institutional policy**. Each check is `pass`, `fail`, `conditional`, or `manual_review`. A missing, unverified, conflicting, or low-confidence input is `manual_review` and is never a pass. An unknown or unconfirmed pack version sets the overall conclusion and every check to `blocked`. The same deal, pack version, and input snapshot do not insert a second conclusion.
 
-**Audit and roles.** Every state change appends a row to `audit_events`. The database rejects updates and deletes on that table. Callers authenticate with an API key. Roles are `admin`, `analyst`, `reviewer`, and `approver`. Analysts and admins upload and queue work. Everyone authenticated can read. Reviewers cannot upload or queue extraction.
+**Review.** A reviewer can comment, pick one side of a conflict (with a rationale), or correct a value (with a reason). A correction inserts a new field row. The extracted number stays on the original row. Calculation and policy then run again. An approver can set the decision to `approved` or `rejected`. Approval is refused while a critical exception is still open. Analysts and reviewers cannot approve.
+
+**Audit and roles.** Every state change appends a row to `audit_events` in the same transaction. The database rejects updates and deletes on that table. A deal's trail exports as JSON and CSV, with the source file, page or section, original value, revised value, actor, action, rationale, timestamp, before, after, and version. Callers authenticate with an API key. Roles are `admin`, `analyst`, `reviewer`, and `approver`. Analysts and admins upload and queue work. Reviewers cannot upload or queue extraction. Everyone authenticated can read.
 
 ## What the product commits to
 
@@ -28,7 +30,7 @@ This repository includes document ingestion, cited field extraction, and the det
 - Calculation results are `NUMERIC`. A model does not write `calculations.result_numeric`.
 - Page text is stored without collapsing spaces, so a character span still points at the source. Each document keeps its sha256.
 - A missing or unverified input blocks a calculation. It is not a pass and it is not a guessed number.
-- History is append-only. An approval row cannot be marked approved without naming a person. No code writes that table yet.
+- History is append-only. An approval cannot be marked approved or rejected without naming the approver and the time. A correction does not overwrite the extracted value.
 - Confidentiality is stored on the deal and the document. It is not enforced. There is no rate limiter. OpenTelemetry is switched off.
 
 ## Architecture
@@ -46,12 +48,12 @@ flowchart TB
     Worker[Worker]
     DB[(Postgres)]
     Blob[Object storage]
+    Policy[Policy evaluation]
+    Human[Reviewer correction and approval]
   end
 
   subgraph later [Later]
-    Policy[Policy evaluation]
     Render[Excel working and IC note]
-    Human[Human correction and approval]
   end
 
   Analyst -->|API key| API
@@ -64,13 +66,15 @@ flowchart TB
   Worker -->|page text or OCR| DB
   Worker -->|cited fields| DB
   Worker -->|Decimal results| DB
-  DB --> Policy
+  Worker -->|policy checks| Policy
+  Policy --> DB
+  Reviewer -->|comment, resolve, correct| Human
+  Approver -->|approve or reject| Human
+  Human --> DB
   DB --> Render
-  Render --> Human
-  Human -->|the only writer of an approval| DB
 ```
 
-A parsed evidence document continues on its own. The worker enqueues extraction, then calculation. `evaluate_policy` and `render_outputs` are still rejected so they cannot sit in the queue looking healthy.
+A parsed evidence document continues on its own. The worker enqueues extraction, then calculation, then policy evaluation. `render_outputs` is still rejected so an Excel or IC-note job cannot sit in the queue looking healthy.
 
 ```mermaid
 sequenceDiagram
@@ -86,7 +90,9 @@ sequenceDiagram
   Worker->>DB: cited fields, or an exception when sources disagree
   Worker->>DB: queue calculate
   Worker->>DB: formula results, blocked when an input is unusable
-  Client->>API: GET fields, calculations, exceptions
+  Worker->>DB: queue evaluate_policy
+  Worker->>DB: compliance records, manual review when an input is uncertain
+  Client->>API: GET fields, calculations, policy checks, exception report
 ```
 
 ## Run it
@@ -136,6 +142,9 @@ curl -s "http://localhost:8000/v1/deals/DEAL_ID/fields?current_only=true" -H "X-
 curl -s "http://localhost:8000/v1/deals/DEAL_ID/calculations?current_only=true" -H "X-API-Key: dev-approver-key"
 curl -s http://localhost:8000/v1/deals/DEAL_ID/exceptions -H "X-API-Key: dev-reviewer-key"
 curl -s http://localhost:8000/v1/deals/DEAL_ID/audit-events -H "X-API-Key: dev-approver-key"
+curl -s http://localhost:8000/v1/deals/DEAL_ID/audit-export -H "X-API-Key: dev-approver-key"
+curl -s http://localhost:8000/v1/deals/DEAL_ID/exception-report -H "X-API-Key: dev-reviewer-key"
+curl -s http://localhost:8000/v1/deals/DEAL_ID/policy-checks -H "X-API-Key: dev-reviewer-key"
 curl -s http://localhost:8000/v1/policy-packs/sample-institutional -H "X-API-Key: dev-reviewer-key"
 ```
 
@@ -219,17 +228,38 @@ A blocked result has a null number and a reason such as `missing input`, `unveri
 
 The pack is `src/ipolens/policies/sample_institutional.json`. It is also the shape of a `policy_packs` row. Thresholds live in the document, not in the rule id.
 
-| Rule id | What it will compare, in a later milestone |
+| Rule id | What the sample pack checks |
 | --- | --- |
-| `RATING_FLOOR` | Credit rating at least the configured floor and outlook. The sample uses BBB- and stable. |
-| `POST_ISSUE_MCAP_MIN` | Post-issue market cap at the lower band, at least the configured amount. |
-| `PROFITABILITY_YEARS` | PAT positive in at least the configured number of years. |
-| `FREE_FLOAT_MIN_PCT` | Post-issue free float at least the configured percent. |
-| `HOLDING_LIMIT_PCT` | A single holding below the configured percent of post-issue capital. |
-| `GROUP_CONCENTRATION_MAX` | Allotment to one group or industry within the configured amount. |
-| `STOP_LOSS_PCT` | Drawdown from the acquisition price within the configured percent. |
+| `RATING_FLOOR` | Credit rating at least BBB- with a stable outlook. A watch or a directional outlook is conditional. Below the floor fails. |
+| `POST_ISSUE_MCAP_MIN` | Post-issue market cap at least Rs 2,000 crore at both ends of the price band. One end only is conditional. |
+| `PROFITABILITY_YEARS` | Positive PAT in each of the preceding three years. A zero year with no loss is conditional. |
+| `FREE_FLOAT_MIN_PCT` | Post-issue free float at least 10%. A calculated float and the printed promoter holding that disagree on the floor are conditional. |
+| `HOLDING_LIMIT_PCT` | Proposed allocation below 1% of post-issue market cap, at both band ends. No proposed allocation is manual review. |
+| `GROUP_CONCENTRATION_MAX` | Proposed allocation plus existing group and industry exposure, at most Rs 50 crore. One side over the cap is conditional. |
+| `STOP_LOSS_PCT` | A 5% stop from the allotment or acquisition price. Pass means the trigger price was computed and reported. |
 
-Holding, group allotment, and drawdown are named in the pack. This release does not calculate them and does not evaluate any rule.
+`ISSUER_LIMIT`, `ANNUAL_LIMIT`, and `EXPOSURE_LIMIT` report limit, used, proposed, headroom, and utilisation. They apply when that limit is recorded on the deal. The amounts in the pack are the sample documentation. The numbers used are the deal inputs.
+
+Deal inputs an analyst records, in rupees unless the name is a per-share price: `proposed_allocation`, `existing_group_exposure`, `existing_industry_exposure`, `allotment_price`, `acquisition_price`, `last_price`, and each limit's cap and amount already used.
+
+A conflict stores the source hierarchy's suggestion and sets `applied` to false. The reviewer picks the value. The service does not apply the suggestion. Exchange and public snapshots older than `MARKET_DATA_MAX_AGE_HOURS` (default 168) open a critical `stale_market` exception. A cited confidence below `LOW_CONFIDENCE_BELOW` (default 0.60) is manual review.
+
+```bash
+curl -s -X POST "http://localhost:8000/v1/deals/DEAL_ID/inputs" \
+  -H "X-API-Key: dev-analyst-key" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"proposed_allocation","value":"10","scale":"crore","reason":"working assumption"}'
+
+curl -s -X POST "http://localhost:8000/v1/deals/DEAL_ID/fields/FIELD_ID/corrections" \
+  -H "X-API-Key: dev-reviewer-key" \
+  -H "Content-Type: application/json" \
+  -d '{"reason":"restated by the issuer","value_numeric":"-1000000"}'
+
+curl -s -X POST "http://localhost:8000/v1/deals/DEAL_ID/approvals" \
+  -H "X-API-Key: dev-approver-key" \
+  -H "Content-Type: application/json" \
+  -d '{"decision":"approved","comment":"critical exceptions are closed"}'
+```
 
 ## Tests
 
@@ -264,21 +294,23 @@ See `.env.example`.
 | `BEDROCK_REGION`, `BEDROCK_MODEL_ID` | Used only when the provider is `bedrock`. A missing model id fails the job before any call. |
 | `GEMINI_MODEL`, `GEMINI_API_KEY` | Used only when the provider is `gemini`. A missing key fails the job before any request. |
 | `MAX_UPLOAD_BYTES` | Upload cap. Default 100 MB. |
+| `SOURCE_HIERARCHY` | Comma-separated document types. The first is the preferred source when a conflict needs a suggestion. |
+| `MARKET_DATA_MAX_AGE_HOURS` | Age after which an exchange or public snapshot is `stale_market`. Default 168. |
+| `LOW_CONFIDENCE_BELOW` | Confidence below this is manual review. Default `0.60`. |
 | `IPOLENS_SKIP_MIGRATIONS` | Test-only. The app lifespan skips migrate when this is `1`. |
 
 ## Where the design is written down
 
 [docs/DECISIONS.md](docs/DECISIONS.md) records each choice and the trade-off in plain language.
 
-## What is deliberately not in this PR
+## What is deliberately not in this release
 
-- The sample institutional policy is not evaluated. Milestone 3 runs the rules.
 - Confidentiality levels are stored and not enforced.
 - There is no rate limiting.
 - OpenTelemetry stays off. FastAPI's built-in telemetry is disabled because it does not match the installed package.
 - Bedrock and Gemini transports exist. CI uses the fake provider only. Those transports are not called against a live service here.
-- A human correction workflow is not built. Disagreeing sources raise an exception and wait.
 - Excel and the IC note are not rendered. `render_outputs` fails closed.
+- An open exception is not closed because a later evaluation passes. A person closes it, with a rationale.
 - RoCE needs a cited EBIT. Free float needs cited public shares. Fresh-issue share count is a cited field, not amount divided by price. A printed percent that does not match the share count is stored as printed and is not auto-reconciled.
 - A fact that matches neither a known heading nor the group's keywords is left missing. The model is not shown the rest of the prospectus to compensate.
 - The Bedrock transport speaks the Anthropic messages API only.

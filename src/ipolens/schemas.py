@@ -159,7 +159,10 @@ class FieldOut(BaseModel):
     span_start: int | None
     span_end: int | None
     citation_excerpt: str | None
+    citation_section: str | None
     is_current: bool
+    supersedes_field_id: uuid.UUID | None
+    correction_reason: str | None
     created_at: datetime
 
     @field_serializer("value_numeric", "confidence")
@@ -228,6 +231,9 @@ class PolicyRuleOut(BaseModel):
     threshold: str
     unit: str
     outlook: str | None = None
+    clause: str = ""
+    clause_text: str = ""
+    applicability: str = ""
 
 
 class PolicyPackOut(BaseModel):
@@ -236,4 +242,100 @@ class PolicyPackOut(BaseModel):
     version: str
     description: str
     evaluated: bool
+    confirmed: bool
     rules: list[PolicyRuleOut]
+
+
+class DealInputCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=80)
+    scale: str = Field(default="unit", max_length=16)
+    reason: str | None = Field(default=None, max_length=4000)
+
+
+class DealInputOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    name: str
+    value_numeric: Decimal | None
+    value_text: str | None
+    unit: str | None
+    is_current: bool
+    supersedes_id: uuid.UUID | None
+    correction_reason: str | None
+    created_at: datetime
+
+    @field_serializer("value_numeric")
+    def _serialize_value(self, value: Decimal | None) -> str | None:
+        return _decimal(value)
+
+
+class CommentCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class ResolveCreate(BaseModel):
+    rationale: str = Field(min_length=1, max_length=4000)
+    field_id: uuid.UUID | None = None
+
+
+class CorrectionCreate(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+    value_numeric: str | None = Field(default=None, max_length=80)
+    value_text: str | None = Field(default=None, max_length=4000)
+
+
+class ApprovalCreate(BaseModel):
+    decision: Literal["draft", "in_review", "approved", "rejected"]
+    comment: str | None = Field(default=None, max_length=4000)
+
+
+class NoteCreate(BaseModel):
+    note: str = Field(min_length=1, max_length=4000)
+
+
+class PolicyEvaluateCreate(BaseModel):
+    policy_code: str = Field(default="sample_institutional", min_length=1, max_length=80)
+    policy_version: str = Field(default="1", min_length=1, max_length=40)
+
+
+class PolicyCheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    rule_code: str
+    policy_clause: str
+    policy_version: str
+    threshold_text: str
+    actual_value_text: str | None
+    actual_value_numeric: Decimal | None
+    status: str
+    reviewer_note: str | None
+    comparator: str | None
+    unit: str | None
+    applicability: str | None
+    input_lineage: dict[str, Any]
+    reason: str | None
+    details: dict[str, Any]
+    is_current: bool
+    created_at: datetime
+
+    @field_serializer("actual_value_numeric")
+    def _serialize_actual(self, value: Decimal | None) -> str | None:
+        return _decimal(value)
+
+
+class ApprovalOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    deal_id: uuid.UUID
+    decision: str
+    is_current: bool
+    approver_id: uuid.UUID | None
+    comment: str | None
+    decided_at: datetime | None
+    created_at: datetime

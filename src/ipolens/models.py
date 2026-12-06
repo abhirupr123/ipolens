@@ -450,7 +450,49 @@ class CalculationRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class PolicyRun(Base):
+    """One evaluation of a pack version against a frozen input snapshot.
+
+    The same deal, pack version, and snapshot hash does not insert a second set.
+    """
+
+    __tablename__ = "policy_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "deal_id",
+            "policy_code",
+            "policy_version",
+            "input_fingerprint",
+            name="uq_policy_runs_snapshot",
+        ),
+        CheckConstraint("input_fingerprint ~ '^[a-f0-9]{64}$'", name="ck_policy_runs_fingerprint"),
+        CheckConstraint(
+            "overall_status IN ('pass', 'fail', 'conditional', 'manual_review', 'blocked')",
+            name="ck_policy_runs_status",
+        ),
+        CheckConstraint("check_count >= 0", name="ck_policy_runs_checks"),
+        CheckConstraint("char_length(policy_code) > 0", name="ck_policy_runs_code"),
+        CheckConstraint("char_length(policy_version) > 0", name="ck_policy_runs_version"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    policy_pack_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("policy_packs.id"), nullable=True
+    )
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("jobs.id"), nullable=True)
+    policy_code: Mapped[str] = mapped_column(String(80), nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    input_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    overall_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    overall_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    check_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class PolicyCheck(Base):
+    """A compliance test record. One row per rule for one evaluation."""
+
     __tablename__ = "policy_checks"
     __table_args__ = (
         CheckConstraint(
@@ -475,11 +517,21 @@ class PolicyCheck(Base):
     policy_pack_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("policy_packs.id"), nullable=True
     )
+    policy_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("policy_runs.id"), nullable=True
+    )
+    comparator: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    applicability: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_lineage: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    details: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class PolicyPack(Base):
-    """A named set of rules and thresholds. Stored as data and not executed here."""
+    """A named set of rules and thresholds, stored as data."""
 
     __tablename__ = "policy_packs"
     __table_args__ = (
@@ -494,6 +546,45 @@ class PolicyPack(Base):
     version: Mapped[str] = mapped_column(String(40), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     document: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DealInput(Base):
+    """A figure the offer document does not contain, such as a proposed allocation.
+
+    A correction inserts a new row. The previous number stays on the old row.
+    """
+
+    __tablename__ = "deal_inputs"
+    __table_args__ = (
+        CheckConstraint("char_length(name) > 0", name="ck_deal_inputs_name"),
+        CheckConstraint(
+            "value_text IS NOT NULL OR value_numeric IS NOT NULL",
+            name="ck_deal_inputs_value",
+        ),
+        Index(
+            "uq_deal_inputs_one_current",
+            "deal_id",
+            "name",
+            unique=True,
+            postgresql_where=text("is_current"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    value_numeric: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
+    value_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("deal_inputs.id"), nullable=True
+    )
+    correction_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -545,6 +636,22 @@ class ExceptionReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class ExceptionComment(Base):
+    """A reviewer note on an open exception. The exception row is not the history."""
+
+    __tablename__ = "exception_comments"
+    __table_args__ = (CheckConstraint("char_length(body) > 0", name="ck_exception_comments_body"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
+    exception_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("exceptions.id"), nullable=False
+    )
+    deal_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("deals.id"), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    author_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class OutputArtifact(Base):
     """A generated Excel working, IC note, or exception report. Not rendered yet."""
 
@@ -580,20 +687,22 @@ class OutputArtifact(Base):
 
 
 class Approval(Base):
-    """A human decision on an output. No code path inserts these yet.
+    """A human decision. draft and in_review name no approver.
 
-    The check constraint refuses an approved or rejected row that does not
-    name an approver. That is a backstop, not the workflow.
+    approved and rejected must name the approver and the time. `pending` stays
+    in the check so a row from before this workflow still loads. The API writes
+    draft, in_review, approved, and rejected.
     """
 
     __tablename__ = "approvals"
     __table_args__ = (
         CheckConstraint(
-            "decision IN ('pending', 'approved', 'rejected')",
+            "decision IN ('draft', 'in_review', 'pending', 'approved', 'rejected')",
             name="ck_approvals_decision",
         ),
         CheckConstraint(
-            "(decision = 'pending' AND approver_id IS NULL AND decided_at IS NULL) OR "
+            "(decision IN ('draft', 'in_review', 'pending') AND approver_id IS NULL "
+            "AND decided_at IS NULL) OR "
             "(decision IN ('approved', 'rejected') AND approver_id IS NOT NULL "
             "AND decided_at IS NOT NULL)",
             name="ck_approvals_human",
@@ -605,7 +714,8 @@ class Approval(Base):
     output_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("output_artifacts.id"), nullable=True
     )
-    decision: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    decision: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     approver_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )

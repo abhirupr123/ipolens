@@ -51,13 +51,13 @@ def _calc_map(client, deal_id: str) -> dict[tuple[str, str | None], dict]:
     return {(item["formula_id"], item["period"]): item for item in response.json()}
 
 
-def test_queue_extracts_citations_and_calculates_without_running_policy(client):
+def test_queue_extracts_citations_calculates_and_evaluates_policy(client):
     deal_id = _deal(client)
     uploaded = _upload(client, deal_id, rhp_pages())
     assert uploaded.status_code == 201, uploaded.text
     document_id = uploaded.json()["document"]["id"]
     outcomes = _drain()
-    assert outcomes == ["succeeded", "succeeded", "succeeded", "idle"]
+    assert outcomes == ["succeeded", "succeeded", "succeeded", "succeeded", "idle"]
 
     denied = client.post(
         f"/v1/deals/{deal_id}/documents/{document_id}/extract",
@@ -112,6 +112,19 @@ def test_queue_extracts_citations_and_calculates_without_running_policy(client):
     assert calcs[("fresh_issue_share_pct", "issue")]["result_numeric"] == "66.666667"
     assert calcs[("pe_premium_to_peer_median_lower", "FY2024")]["result_numeric"] == "45.454545"
 
+    checks = client.get(f"/v1/deals/{deal_id}/policy-checks", headers=auth_headers("reviewer"))
+    assert checks.status_code == 200, checks.text
+    by_rule = {item["rule_code"]: item for item in checks.json()}
+    assert by_rule["RATING_FLOOR"]["status"] == "pass"
+    assert by_rule["POST_ISSUE_MCAP_MIN"]["status"] == "pass"
+    assert by_rule["PROFITABILITY_YEARS"]["status"] == "pass"
+    assert by_rule["FREE_FLOAT_MIN_PCT"]["status"] == "pass"
+    assert by_rule["HOLDING_LIMIT_PCT"]["status"] == "manual_review"
+    assert by_rule["GROUP_CONCENTRATION_MAX"]["status"] == "manual_review"
+    assert by_rule["STOP_LOSS_PCT"]["status"] == "manual_review"
+    runs = client.get(f"/v1/deals/{deal_id}/policy-runs", headers=auth_headers("reviewer"))
+    assert runs.json()[0]["overall_status"] == "manual_review"
+
     field_count = len(rows)
     assert _drain() == ["idle"]
     again = client.get(f"/v1/deals/{deal_id}/fields", headers=auth_headers("analyst"))
@@ -119,7 +132,7 @@ def test_queue_extracts_citations_and_calculates_without_running_policy(client):
 
     conflict = _upload(client, deal_id, [conflicting_price_page()], document_type="issuer_filing")
     assert conflict.status_code == 201, conflict.text
-    assert _drain() == ["succeeded", "succeeded", "succeeded", "idle"]
+    assert _drain() == ["succeeded", "succeeded", "succeeded", "succeeded", "idle"]
     current = client.get(f"/v1/deals/{deal_id}/fields", headers=auth_headers("reviewer")).json()
     lowers = [row for row in current if row["field_name"] == "price_band_lower"]
     assert sorted(row["value_numeric"] for row in lowers) == ["300.000000", "320.000000"]
@@ -133,6 +146,11 @@ def test_queue_extracts_citations_and_calculates_without_running_policy(client):
     assert len(conflicts) == 1
     assert conflicts[0]["status"] == "open"
     assert len(conflicts[0]["details"]["candidates"]) == 2
+    suggestion = conflicts[0]["details"]["suggestion"]
+    assert suggestion["applied"] is False
+    assert suggestion["document_type"] == "rhp"
+    suggested = next(row for row in lowers if row["id"] == suggestion["field_id"])
+    assert suggested["value_numeric"] == "320.000000"
     blocked = _calc_map(client, deal_id)[("post_issue_mcap_lower", "post-issue")]
     assert blocked["exception_status"] == "blocked"
     assert blocked["result_numeric"] is None
@@ -144,13 +162,14 @@ def test_queue_extracts_citations_and_calculates_without_running_policy(client):
 
     pack = client.get("/v1/policy-packs/sample-institutional", headers=auth_headers("reviewer"))
     assert pack.status_code == 200, pack.text
-    assert pack.json()["evaluated"] is False
+    assert pack.json()["evaluated"] is True
+    assert pack.json()["confirmed"] is True
     assert pack.json()["code"] == "sample_institutional"
     assert "HOLDING_LIMIT_PCT" in [rule["id"] for rule in pack.json()["rules"]]
 
     session = SessionLocal()
     try:
-        assert session.scalar(select(func.count()).select_from(PolicyCheck)) == 0
+        assert session.scalar(select(func.count()).select_from(PolicyCheck)) > 0
         assert session.scalar(select(func.count()).select_from(Approval)) == 0
     finally:
         session.close()
@@ -201,7 +220,7 @@ def test_a_long_prospectus_finishes_and_its_citations_verify(client):
     uploaded = _upload(client, deal_id, pages)
     assert uploaded.status_code == 201, uploaded.text
     document_id = uploaded.json()["document"]["id"]
-    assert _drain() == ["succeeded", "succeeded", "succeeded", "idle"]
+    assert _drain() == ["succeeded", "succeeded", "succeeded", "succeeded", "idle"]
 
     fields = client.get(f"/v1/deals/{deal_id}/fields", headers=auth_headers("reviewer"))
     assert fields.status_code == 200, fields.text

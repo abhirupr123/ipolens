@@ -17,6 +17,7 @@ from ipolens.field_schema import (
     fact_key,
     split_fact_key,
 )
+from ipolens.money import quantize
 
 ENGINE_VERSION = "1"
 FORMULA_VERSION = "1"
@@ -43,6 +44,8 @@ class EngineResult:
     reason: str | None
     inputs: dict[str, Any]
     field_links: tuple[tuple[str, str], ...]
+    # Unrounded figure. `result` is the same number quantized for NUMERIC(24, 6).
+    exact: Decimal | None = None
 
 
 def run_engine(facts: dict[str, Fact]) -> list[EngineResult]:
@@ -51,26 +54,26 @@ def run_engine(facts: dict[str, Fact]) -> list[EngineResult]:
 
     shares = _shares(working)
     results.append(shares)
-    if shares.exception_status == "none" and shares.result is not None:
+    if shares.exception_status == "none" and shares.exact is not None:
         working[fact_key("post_issue_shares")] = Fact(
             status="usable",
-            numeric=shares.result,
+            numeric=shares.exact,
             field_ids=_ids_for(working, ("pre_issue_shares", "fresh_issue_shares")),
         )
 
     lower = _market_cap(working, "lower")
     upper = _market_cap(working, "upper")
     results.extend([lower, upper])
-    if lower.exception_status == "none" and lower.result is not None:
+    if lower.exception_status == "none" and lower.exact is not None:
         working[fact_key("post_issue_mcap_lower")] = Fact(
             status="usable",
-            numeric=lower.result,
+            numeric=lower.exact,
             field_ids=lower_ids(lower),
         )
-    if upper.exception_status == "none" and upper.result is not None:
+    if upper.exception_status == "none" and upper.exact is not None:
         working[fact_key("post_issue_mcap_upper")] = Fact(
             status="usable",
-            numeric=upper.result,
+            numeric=upper.exact,
             field_ids=lower_ids(upper),
         )
 
@@ -184,6 +187,8 @@ def _finish(
     reason: str | None = None,
 ) -> EngineResult:
     inputs, links = _snapshot(facts, keys)
+    exact = result
+    stored = None if result is None else quantize(result)
     return EngineResult(
         formula_id=formula_id,
         formula_version=FORMULA_VERSION,
@@ -191,11 +196,12 @@ def _finish(
         expression=expression,
         period=period,
         unit=unit,
-        result=result,
+        result=stored,
         exception_status=exception_status,
         reason=reason,
         inputs=inputs,
         field_links=links,
+        exact=exact,
     )
 
 
@@ -244,7 +250,11 @@ def _shares(facts: dict[str, Fact]) -> EngineResult:
             exception_status=problem[0],
             reason=problem[1],
         )
-    result = formulas.post_issue_shares(facts[keys[0]].numeric, facts[keys[1]].numeric)  # type: ignore[arg-type]
+    result = formulas.post_issue_shares(
+        facts[keys[0]].numeric,
+        facts[keys[1]].numeric,
+        rounded=False,  # type: ignore[arg-type]
+    )
     return _finish(
         "post_issue_shares", expression, "post-issue", "shares", facts=facts, keys=keys, result=result
     )
@@ -267,7 +277,11 @@ def _market_cap(facts: dict[str, Fact], end: str) -> EngineResult:
             exception_status=problem[0],
             reason=problem[1],
         )
-    result = formulas.market_cap(facts[keys[0]].numeric, facts[keys[1]].numeric)  # type: ignore[arg-type]
+    result = formulas.market_cap(
+        facts[keys[0]].numeric,
+        facts[keys[1]].numeric,
+        rounded=False,  # type: ignore[arg-type]
+    )
     return _finish(formula_id, expression, "post-issue", "INR", facts=facts, keys=keys, result=result)
 
 
@@ -315,7 +329,12 @@ def _price_earnings(facts: dict[str, Fact], end: str, latest: str | None) -> Eng
                 exception_status=bad[0],
                 reason=f"{bad[1]}: {label}",
             )
-    result = formulas.price_to_earnings(facts[keys[0]].numeric, pat, shares)  # type: ignore[arg-type]
+    result = formulas.price_to_earnings(
+        facts[keys[0]].numeric,
+        pat,
+        shares,
+        rounded=False,  # type: ignore[arg-type]
+    )
     return _finish(formula_id, expression, latest, "ratio", facts=facts, keys=keys, result=result)
 
 
@@ -370,6 +389,7 @@ def _ev_ebitda(facts: dict[str, Fact], end: str, latest: str | None) -> EngineRe
         facts[keys[1]].numeric,  # type: ignore[arg-type]
         facts[keys[2]].numeric,  # type: ignore[arg-type]
         ebitda,
+        rounded=False,
     )
     return _finish(formula_id, expression, latest, "ratio", facts=facts, keys=keys, result=result)
 
@@ -415,7 +435,11 @@ def _price_book(facts: dict[str, Fact], end: str, latest: str | None) -> EngineR
             exception_status=bad[0],
             reason=f"{bad[1]}: net_worth",
         )
-    result = formulas.price_to_book(facts[keys[0]].numeric, net_worth)  # type: ignore[arg-type]
+    result = formulas.price_to_book(
+        facts[keys[0]].numeric,
+        net_worth,
+        rounded=False,  # type: ignore[arg-type]
+    )
     return _finish(formula_id, expression, latest, "ratio", facts=facts, keys=keys, result=result)
 
 
@@ -476,7 +500,11 @@ def _ronw(facts: dict[str, Fact], period: str) -> EngineResult:
         "percent",
         keys,
         keys[1],
-        lambda: formulas.return_on_net_worth(facts[keys[0]].numeric, facts[keys[1]].numeric),  # type: ignore[arg-type]
+        lambda: formulas.return_on_net_worth(
+            facts[keys[0]].numeric,
+            facts[keys[1]].numeric,
+            rounded=False,  # type: ignore[arg-type]
+        ),
     )
 
 
@@ -488,7 +516,12 @@ def _roce(facts: dict[str, Fact], period: str) -> EngineResult:
         net_worth = facts[keys[1]].numeric
         borrowings = facts[keys[2]].numeric
         assert net_worth is not None and borrowings is not None
-        return formulas.return_on_capital_employed(facts[keys[0]].numeric, net_worth, borrowings)  # type: ignore[arg-type]
+        return formulas.return_on_capital_employed(
+            facts[keys[0]].numeric,
+            net_worth,
+            borrowings,
+            rounded=False,  # type: ignore[arg-type]
+        )
 
     problem = _gate(facts, keys)
     if problem:
@@ -528,7 +561,11 @@ def _debt_equity(facts: dict[str, Fact], period: str) -> EngineResult:
         "ratio",
         keys,
         keys[1],
-        lambda: formulas.debt_to_equity(facts[keys[0]].numeric, facts[keys[1]].numeric),  # type: ignore[arg-type]
+        lambda: formulas.debt_to_equity(
+            facts[keys[0]].numeric,
+            facts[keys[1]].numeric,
+            rounded=False,  # type: ignore[arg-type]
+        ),
     )
 
 
@@ -548,7 +585,11 @@ def _margin(
         "percent",
         keys,
         keys[1],
-        lambda: formulas.margin(facts[keys[0]].numeric, facts[keys[1]].numeric),  # type: ignore[arg-type]
+        lambda: formulas.margin(
+            facts[keys[0]].numeric,
+            facts[keys[1]].numeric,
+            rounded=False,  # type: ignore[arg-type]
+        ),
     )
 
 
@@ -616,7 +657,7 @@ def _cagr(facts: dict[str, Fact], formula_id: str, field_name: str, expression: 
             exception_status="blocked",
             reason=f"{field_name} is not positive, so CAGR is not defined",
         )
-    result = formulas.cagr(end, start, 2)
+    result = formulas.cagr(end, start, 2, rounded=False)
     return _finish(formula_id, expression, period, "percent", facts=facts, keys=keys, result=result)
 
 
@@ -662,7 +703,7 @@ def _free_float(facts: dict[str, Fact]) -> EngineResult:
             exception_status="blocked",
             reason="public share count is negative",
         )
-    result = formulas.free_float_percent(public, shares)
+    result = formulas.free_float_percent(public, shares, rounded=False)
     return _finish(
         "post_issue_free_float_pct",
         expression,
@@ -689,7 +730,11 @@ def _dilution(facts: dict[str, Fact]) -> EngineResult:
             exception_status=problem[0],
             reason=problem[1],
         )
-    result = formulas.promoter_dilution(facts[keys[0]].numeric, facts[keys[1]].numeric)  # type: ignore[arg-type]
+    result = formulas.promoter_dilution(
+        facts[keys[0]].numeric,
+        facts[keys[1]].numeric,
+        rounded=False,  # type: ignore[arg-type]
+    )
     return _finish(
         "promoter_dilution_pp",
         expression,
@@ -730,7 +775,11 @@ def _fresh_share(facts: dict[str, Fact]) -> EngineResult:
             exception_status=bad[0],
             reason=f"{bad[1]}: issue_size",
         )
-    result = formulas.fresh_issue_share(facts[keys[0]].numeric, total)  # type: ignore[arg-type]
+    result = formulas.fresh_issue_share(
+        facts[keys[0]].numeric,
+        total,
+        rounded=False,  # type: ignore[arg-type]
+    )
     return _finish(
         "fresh_issue_share_pct", expression, "issue", "percent", facts=facts, keys=keys, result=result
     )
@@ -772,7 +821,7 @@ def _peer_median(facts: dict[str, Fact], formula_id: str, field_name: str, expre
         )
     values = [facts[key].numeric for key in keys]
     assert all(value is not None for value in values)
-    result = formulas.median([value for value in values if value is not None])
+    result = formulas.median([value for value in values if value is not None], rounded=False)
     return _finish(formula_id, expression, "peers", "ratio", facts=facts, keys=keys, result=result)
 
 
@@ -808,7 +857,10 @@ def _premium(issuer: EngineResult, peer: EngineResult, formula_id: str) -> Engin
             inputs=merged_inputs,
             field_links=links,
         )
-    bad = _denominator(peer.result)
+    peer_value = peer.exact if peer.exact is not None else peer.result
+    issuer_value = issuer.exact if issuer.exact is not None else issuer.result
+    assert peer_value is not None and issuer_value is not None
+    bad = _denominator(peer_value)
     if bad:
         return EngineResult(
             formula_id=formula_id,
@@ -823,7 +875,7 @@ def _premium(issuer: EngineResult, peer: EngineResult, formula_id: str) -> Engin
             inputs=merged_inputs,
             field_links=links,
         )
-    result = formulas.premium_to_median(issuer.result, peer.result)
+    exact = formulas.premium_to_median(issuer_value, peer_value, rounded=False)
     return EngineResult(
         formula_id=formula_id,
         formula_version=FORMULA_VERSION,
@@ -831,11 +883,12 @@ def _premium(issuer: EngineResult, peer: EngineResult, formula_id: str) -> Engin
         expression=expression,
         period=issuer.period,
         unit="percent",
-        result=result,
+        result=quantize(exact),
         exception_status="none",
         reason=None,
         inputs=merged_inputs,
         field_links=links,
+        exact=exact,
     )
 
 

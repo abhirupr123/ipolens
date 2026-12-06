@@ -524,7 +524,8 @@ def get_sample_policy(user: Reader) -> PolicyPackOut:
         name=pack.name,
         version=pack.version,
         description=pack.description,
-        evaluated=False,
+        evaluated=True,
+        confirmed=pack.confirmed,
         rules=[
             PolicyRuleOut(
                 id=rule.id,
@@ -535,6 +536,9 @@ def get_sample_policy(user: Reader) -> PolicyPackOut:
                 threshold=rule.threshold,
                 unit=rule.unit,
                 outlook=rule.outlook,
+                clause=rule.clause,
+                clause_text=rule.clause_text,
+                applicability=rule.applicability,
             )
             for rule in pack.rules
         ],

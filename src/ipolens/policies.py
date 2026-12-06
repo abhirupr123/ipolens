@@ -1,8 +1,8 @@
-"""Policy packs are data. This module loads them. It does not evaluate them.
+"""Policy packs are data. This module loads them. Evaluation lives in policy_engine.
 
 The bundled file is the sample institutional policy. A row in `policy_packs`
 stores the same document as JSON when a team keeps a copy in the database.
-Thresholds live in the document, not in the rule id.
+Thresholds, clause text, and applicability live in the document, not in the rule id.
 """
 
 import json
@@ -22,6 +22,13 @@ class PolicyRuleDef:
     threshold: str
     unit: str
     outlook: str | None = None
+    clause: str = ""
+    clause_text: str = ""
+    applicability: str = "always"
+    watch_utilisation_pct: str | None = None
+    limit_input: str | None = None
+    used_input: str | None = None
+    proposed_input: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,19 +38,19 @@ class PolicyPackDef:
     version: str
     description: str
     rules: tuple[PolicyRuleDef, ...]
+    confirmed: bool = False
 
     def as_document(self) -> dict[str, object]:
-        return (
-            json.loads(_PACK_PATH.read_text())
-            if self.code == "sample_institutional"
-            else {
-                "code": self.code,
-                "name": self.name,
-                "version": self.version,
-                "description": self.description,
-                "rules": [rule.__dict__ for rule in self.rules],
-            }
-        )
+        if self.code == "sample_institutional" and _PACK_PATH.is_file():
+            return json.loads(_PACK_PATH.read_text())
+        return {
+            "code": self.code,
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "confirmed": self.confirmed,
+            "rules": [_rule_document(rule) for rule in self.rules],
+        }
 
 
 def load_sample_policy() -> PolicyPackDef:
@@ -68,16 +75,24 @@ def pack_from_document(payload: dict[str, object]) -> PolicyPackDef:
             raise ValueError(f"duplicate policy rule id: {rule_id}")
         seen.add(rule_id)
         outlook = item.get("outlook")
+        comparator = str(item.get("comparator") or item.get("operator") or "")
         rules.append(
             PolicyRuleDef(
                 id=rule_id,
                 title=str(item.get("title") or ""),
                 description=str(item.get("description") or ""),
                 metric=str(item.get("metric") or ""),
-                comparator=str(item.get("comparator") or ""),
+                comparator=comparator,
                 threshold=threshold,
                 unit=str(item.get("unit") or ""),
                 outlook=str(outlook) if isinstance(outlook, str) else None,
+                clause=str(item.get("clause") or ""),
+                clause_text=str(item.get("clause_text") or item.get("description") or ""),
+                applicability=str(item.get("applicability") or "always"),
+                watch_utilisation_pct=_optional_str(item.get("watch_utilisation_pct")),
+                limit_input=_optional_str(item.get("limit_input")),
+                used_input=_optional_str(item.get("used_input")),
+                proposed_input=_optional_str(item.get("proposed_input")),
             )
         )
     return PolicyPackDef(
@@ -86,4 +101,32 @@ def pack_from_document(payload: dict[str, object]) -> PolicyPackDef:
         version=str(payload.get("version") or ""),
         description=str(payload.get("description") or ""),
         rules=tuple(rules),
+        confirmed=payload.get("confirmed") is True,
     )
+
+
+def _rule_document(rule: PolicyRuleDef) -> dict[str, object]:
+    return {
+        "id": rule.id,
+        "title": rule.title,
+        "description": rule.description,
+        "metric": rule.metric,
+        "comparator": rule.comparator,
+        "threshold": rule.threshold,
+        "unit": rule.unit,
+        "outlook": rule.outlook,
+        "clause": rule.clause,
+        "clause_text": rule.clause_text,
+        "applicability": rule.applicability,
+        "watch_utilisation_pct": rule.watch_utilisation_pct,
+        "limit_input": rule.limit_input,
+        "used_input": rule.used_input,
+        "proposed_input": rule.proposed_input,
+    }
+
+
+def _optional_str(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None

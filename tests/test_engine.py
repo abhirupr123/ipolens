@@ -147,6 +147,35 @@ def test_zero_and_negative_denominators_are_not_guessed():
     assert "not positive" in (cagr.reason or "")
 
 
+def test_negative_denominator_is_flagged():
+    facts = {
+        fact_key("revenue", "FY2024"): _num("-10", "rev"),
+        fact_key("ebitda", "FY2024"): _num("4", "ebitda"),
+    }
+    results = _index(run_engine(facts))
+    margin = results[("ebitda_margin", "FY2024")]
+    assert margin.exception_status == "negative_denominator"
+    assert margin.result is None
+    assert "negative" in (margin.reason or "")
+
+
+def test_a_repeating_market_cap_is_not_rounded_before_the_next_division():
+    # Market cap is 2/3. EBITDA is 1/3. The ratio is exactly 2.
+    # Rounding the market cap to six places first produces 2.000001.
+    third = Decimal(1) / Decimal(3)
+    facts = {
+        fact_key("price_band_lower"): Fact(status="usable", numeric=third * 2, field_ids=("p",)),
+        fact_key("pre_issue_shares"): Fact(status="usable", numeric=Decimal(1), field_ids=("s",)),
+        fact_key("fresh_issue_shares"): Fact(status="usable", numeric=Decimal(0), field_ids=("f",)),
+        fact_key("ebitda", "FY2024"): Fact(status="usable", numeric=third, field_ids=("e",)),
+        fact_key("total_borrowings", "FY2024"): Fact(status="usable", numeric=Decimal(0), field_ids=("b",)),
+        fact_key("cash", "FY2024"): Fact(status="usable", numeric=Decimal(0), field_ids=("c",)),
+    }
+    results = _index(run_engine(facts))
+    assert results[("ev_ebitda_lower", "FY2024")].exception_status == "none"
+    assert results[("ev_ebitda_lower", "FY2024")].result == Decimal("2.000000")
+
+
 def test_non_consecutive_years_do_not_invent_a_cagr():
     facts = {
         fact_key("revenue", "FY2020"): _num("100", "a"),

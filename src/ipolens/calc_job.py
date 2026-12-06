@@ -34,8 +34,22 @@ from ipolens.models import (
 )
 
 
+def _enqueue_policy(session: Session, job: Job, settings: object) -> None:
+    from ipolens.config import Settings
+    from ipolens.policy_job import enqueue_policy_evaluation
+
+    if not isinstance(settings, Settings):
+        return
+    enqueue_policy_evaluation(
+        session,
+        deal_id=job.deal_id,
+        settings=settings,
+        request_id=job.request_id,
+    )
+
+
 def handle_calculate(session: Session, job: Job, settings: object, store: object) -> None:
-    del settings, store
+    del store
     schema_version = str((job.payload or {}).get("schema_version") or SCHEMA_VERSION)
     if schema_version != SCHEMA_VERSION:
         raise PermanentJobError(f"unsupported schema version: {schema_version}")
@@ -70,6 +84,7 @@ def handle_calculate(session: Session, job: Job, settings: object, store: object
         )
         job.payload = {**(job.payload or {}), "idempotent_replay": True, "input_fingerprint": digest}
         session.flush()
+        _enqueue_policy(session, job, settings)
         return
 
     documents = {
@@ -153,6 +168,7 @@ def handle_calculate(session: Session, job: Job, settings: object, store: object
         "blocked_count": blocked,
     }
     session.flush()
+    _enqueue_policy(session, job, settings)
 
 
 def fingerprint(fields: list[ExtractedField]) -> str:

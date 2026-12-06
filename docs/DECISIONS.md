@@ -54,7 +54,7 @@ Retries: a transient error goes back to `queued` with `run_after = now + backoff
 
 The job row is the current state. `audit_events` is the history. Resetting `attempt` on a manual retry does not erase the earlier `job.running` and `job.failed` rows.
 
-`parse_document`, `extract_fields`, and `calculate` have handlers. A successful parse of an evidence document enqueues extraction. A successful extraction enqueues calculation. `evaluate_policy` and `render_outputs` stay in the check constraint and fail closed. An unknown kind must not sit in `queued` forever looking healthy.
+`parse_document`, `extract_fields`, `calculate`, and `evaluate_policy` have handlers. A successful parse of an evidence document enqueues extraction. A successful extraction enqueues calculation. A successful calculation enqueues policy evaluation, including when the calculation itself was an idempotent replay, so a new deal input or a pack change still gets a policy job. `render_outputs` stays in the check constraint and fails closed. An unknown kind must not sit in `queued` forever looking healthy.
 
 Only `parse_document` changes `ingestion_status`. A later extract or calculate job must not mark a parsed document as parsing, failed, or requeued.
 
@@ -100,7 +100,9 @@ A financial table is recognised only when the header and the data rows are on th
 
 `0002_extraction` extends the field and calculation tables and adds `extraction_runs`, `calculation_inputs`, `calculation_runs`, and `policy_packs`. `policy_checks` gains a nullable `policy_pack_id`. New columns on `extracted_fields`: `schema_version`, `stated_scale`, `canonical_unit`, `extraction_method`, `entity_label`. `validation_status` also allows `unverified`. New columns on `calculations`: `formula_id`, `formula_version` (existing rows, if any, backfilled as `legacy`), `blocked_reason`, `is_current`. `exception_status` also allows `blocked`.
 
-This release writes `extracted_fields`, `extraction_runs`, `calculations`, `calculation_inputs`, `calculation_runs`, and conflict rows in `exceptions`. It does not write `policy_checks`, `output_artifacts`, or `approvals`. The `policy_packs` table is the place a team stores a pack. The bundled sample is loaded from JSON and is not inserted by the running path.
+`0003_policy_review` adds `policy_runs`, `deal_inputs`, and `exception_comments`. It extends `policy_checks` with the compliance-record columns (run, comparator, unit, applicability, lineage, reason, details, `is_current`) and adds `approvals.is_current`. Approval decisions gain `draft` and `in_review`. `pending` stays legal so a row written before this workflow still loads. The API writes `draft`, `in_review`, `approved`, and `rejected`.
+
+The running path writes `policy_checks`, `policy_runs`, `deal_inputs`, `exception_comments`, and `approvals`. It still does not write `output_artifacts`. The first evaluation of the sample pack inserts that pack into `policy_packs`. Excel and the IC note are still not rendered.
 
 An extracted field must have a value, and it must cite a page or a section. A calculation with `exception_status = none` must have a numeric result. An open exception cannot carry a resolution. A resolved exception must name a person and a rationale. An approval that says `approved` or `rejected` must name the approver and the time. A pending approval must not.
 
@@ -173,11 +175,11 @@ Definitions that are easy to get wrong, and that the tests pin down:
 
 Derived facts such as post-issue shares and the two market caps are fed back into later formulas. Their field ids are the cited leaves, so a market-cap result still points at the price and the share counts on a page.
 
-## Policy packs are data, and they are not run
+## Policy packs are data, and the engine runs them
 
-An investment policy is a pack: a code, a version, and a list of rules. Each rule has an id, a metric, a comparator, and a threshold. The threshold is data. The id does not encode the threshold and does not name an institution.
+An investment policy is a pack: a code, a version, and a list of rules. Each rule has an id, a clause reference, a metric, a comparator, a threshold, a unit, and an applicability note. The threshold and the clause text are data. The id does not encode the threshold and does not name an institution.
 
-The bundled document is the **sample institutional policy**, `sample_institutional` version `1`, in `src/ipolens/policies/sample_institutional.json`. The same JSON is what a `policy_packs` row stores. JSON was chosen over YAML so the file is the JSONB document and the service does not take a YAML parser as a dependency. A team can replace the file, or insert another pack, without a code change. Loading a pack does not evaluate it.
+The bundled document is the **sample institutional policy**, `sample_institutional` version `1`, in `src/ipolens/policies/sample_institutional.json`. The same JSON is what a `policy_packs` row stores. JSON was chosen over YAML so the file is the JSONB document and the service does not take a YAML parser as a dependency. A team can replace the file, or insert another pack, without a code change. `confirmed` is true only when the document says so. Fetching the pack does not evaluate a deal. Evaluating a deal is a queued job.
 
 The seven rules, and the ids they replaced when the thresholds moved out of the id:
 
@@ -193,25 +195,60 @@ The seven rules, and the ids they replaced when the thresholds moved out of the 
 
 `HOLDING_LIMIT_PCT` is the neutral name for the old single-name holding rule. The word "bank" does not belong in a rule id. The other ids moved for the same reason: a pack that wants a 2% holding limit or a 15% free float changes the threshold, not the code.
 
-Comparators are data too: `rating_at_least`, `gte`, `lt`, `lte`, `min_positive_years`. Holding percent, group allotment, and drawdown from cost are metric names in the pack. This release does not calculate them.
+Comparators are data too: `rating_at_least`, `gte`, `lt`, `lte`, `min_positive_years`, `headroom`. The brief's names `GROUP_CONCENTRATION` and `STOP_LOSS_5` are the existing ids `GROUP_CONCENTRATION_MAX` and `STOP_LOSS_PCT`. The ids were not renamed again. Thresholds stay in the JSON.
 
-`GET /v1/policy-packs/sample-institutional` returns the pack with `evaluated: false`. No code path inserts a `policy_checks` row. A test after the pipeline asserts that table is empty, so a later change cannot quietly start deciding. Running these rules is milestone 3. This milestone only lays out the structure and the names.
+`GET /v1/policy-packs/sample-institutional` returns the pack with `evaluated: true` and `confirmed: true`. `evaluated` means the service will run this pack. It does not mean a particular deal has been checked.
 
-Statuses the check table allows, for that later milestone: `pass`, `fail`, `conditional`, `manual_review`, `blocked`. `blocked` means the pack version or an input is uncertain, so the service must not conclude. That is different from `fail`, which means the issuer missed a threshold.
+Statuses on a confirmed pack are exactly `pass`, `fail`, `conditional`, or `manual_review`, stored in lowercase to match the existing check constraint. `blocked` is the fifth status and is reserved for an unknown or unconfirmed pack version. In that case the overall conclusion and every check are `blocked`, with the reason that the pack version is unknown or unconfirmed. The service does not emit a pass or a fail for that version.
 
-Exposure limits beyond this sample are additional rules in a pack, not a special eighth constant in code.
+This changes an earlier note that a missing input would be `blocked`. A missing, unverified, conflicting, or low-confidence input is `manual_review`, and the reason plus the input ids are stored on the compliance record. A pass on uncertain data is not allowed. `fail` still means the recorded value missed the threshold.
+
+Conditional is defined per rule, because several of the seven look binary:
+
+- Rating meets the floor but the outlook is a watch or a direction other than stable.
+- Only one end of the price band clears the market-cap floor. If either end is missing or uncertain, the check is manual review, not conditional.
+- PAT is zero in a year and no year in the window is negative.
+- The calculated free float and the public holding implied by the printed promoter percent disagree on the floor. The service does not pick one.
+- The holding limit passes at only one end of the band.
+- Group and industry exposure disagree on the cap, or only one of those exposures was supplied and it is within the cap.
+- Allotment and acquisition prices differ, so two trigger prices are reported, and the stop is not already breached on every basis.
+- A limit still has headroom and utilisation is at or above the watch level (90% in the sample pack).
+
+The profitability window is the N years ending at the latest financial year present. The engine does not invent a missing year; a gap is manual review.
+
+Issuer, annual, and exposure limits report limit, used, proposed, headroom, and utilisation percent. Headroom is `limit - used - proposed`. Utilisation is `(used + proposed) / limit`, computed on the unrounded values and then quantized for storage. A limit of zero is manual review for division by zero. A negative limit is manual review for a negative denominator. The rule is omitted when its limit input was not recorded, so a deal with no limit book is not forced into three extra manual reviews. The sample amounts in the JSON document that shape. The numbers that are evaluated are the deal inputs. If the pack version is unknown, those rules are not the ones emitted: the synthetic pack has one blocked `POLICY_VERSION` check.
+
+The evaluation job is unique on `(deal, policy code, policy version, input snapshot hash)`. The hash covers current fields (including confidence), current calculations, deal inputs, the retrieval time of current market snapshots, and the pack JSON. A silent edit of the pack file, or a snapshot getting older, does not replay a stale conclusion.
+
+A compliance test record stores the rule, the policy clause text, the threshold, the actual value, the status, the input lineage, the policy version, and a reviewer note.
+
+## Exceptions and approval
+
+Exception kinds are `missing_field`, `conflict`, `stale_market`, `unsupported_calculation`, `low_confidence`, and `policy_breach`. A policy failure is critical. A manual review is critical only for one of the seven mandatory rules. A conditional result is non-critical. A limit-rule manual review is non-critical. Re-running evaluation does not insert a second open row with the same dedup key, and it does not close an exception that a later run would no longer raise. Closing names a person and a rationale.
+
+The source hierarchy is configurable (`SOURCE_HIERARCHY`). The default order matches the ranks frozen by earlier releases: RHP, official exchange, issuer or lead-manager filing, anchor, investment policy, exposure summary, approved public snapshots, previous notes, template, other. Ingest stores `source_rank` from that configured order. A conflict stores the hierarchy's suggestion and `applied: false`. The suggestion is never written back as the chosen value. A reviewer resolves a conflict by picking one cited field id and writing a rationale. That inserts a new current field. Both original values stay on their rows.
+
+A correction also inserts a new field (`extractor = human`, confidence 1, `supersedes_field_id`, `correction_reason`). The original `value_numeric` and `value_text` are not updated. The same transaction audits the new version and queues calculation, which queues policy.
+
+Approval statuses written by the API are `draft`, `in_review`, `approved`, and `rejected`. Only an approver (or admin) can approve or reject. The role is checked before the critical-exception gate, so an analyst receives 403 rather than 409. A deal cannot be approved while a critical exception is open. `draft` and `in_review` have a null approver and a null decision time. Deal status is still not advanced by the service.
+
+The exception report and the audit export are reads. They do not write a second log. CSV and JSON are both available. Audit export columns are source file, page or section, original value, revised value, actor, action, rationale, timestamp, before, after, and version.
+
+## Arithmetic stays unrounded until the stored result
+
+Formula functions still quantize by default, so a direct call keeps the six-decimal results the unit tests already expect. The engine calls them with `rounded=False`, keeps the exact `Decimal` for the next formula (market cap into enterprise value, into a multiple), and quantizes once when it stores the row. Division by zero, a negative denominator, and non-comparable periods are still blocked results with no number.
 
 ## Humans approve
 
-There is no approve endpoint. The `approvals` table exists so the workflow has a home, and the check constraint refuses an approved row with no approver. That constraint is a backstop. It cannot prove a person clicked a button. The workflow that collects the click is a later milestone. Until then, the honest statement is: the service writes cited fields and formula results, and it has no code that writes an approval or a policy result.
+`POST /v1/deals/{id}/approvals` is the click. The check constraint still refuses an approved or rejected row with no approver and no time. That constraint is a backstop. The route is what collects the person.
 
-Deal status stays `open`. The service does not move a case to `in_review` by itself. That would be the system advancing a decision.
+Deal status stays `open`. The approval row records the decision. The service does not move the deal's own status to `in_review`.
 
 ## Auth is an API key and a role
 
 Callers send `Authorization: Bearer <key>` or `X-API-Key`. The key is hashed with HMAC-SHA256 and a pepper, and only the hash is stored. API keys are random tokens, not passwords, so HMAC is enough. Passwords would use argon2 or bcrypt. Production must set `API_KEY_PEPPER` and must not set `SEED_DEV_KEYS`. The compose keys (`dev-analyst-key` and the others) are documentation, not credentials for a shared environment.
 
-Roles: `analyst` and `admin` upload, retry, and queue extraction or calculation. `reviewer` and `approver` read. Admin is included in every write check so there is one break-glass role. Confidentiality (`public`, `internal`, `confidential`, `restricted`) is stored on the deal and the document and is not enforced yet. Saying that it is enforced would be false. Confidentiality-based access belongs with the review workflow.
+Roles: `analyst` and `admin` upload, retry, queue extraction, calculation, and policy evaluation, and record deal inputs. A reviewer corrects a field, resolves an exception, and comments. An approver comments and is the only role that approves or rejects. Admin is included in every write check so there is one break-glass role. Confidentiality (`public`, `internal`, `confidential`, `restricted`) is stored on the deal and the document and is not enforced. Saying that it is enforced would be false.
 
 An organisation's SSO belongs with the review UI, when there is a person at a browser. This stub is what scripts and the demo use. Adding a second login system now would be unused.
 
@@ -221,7 +258,7 @@ The raw key is not logged. Request logs record method, path, status, duration, a
 
 `record_audit` only inserts. A `BEFORE UPDATE OR DELETE` trigger raises if anything tries to change or remove a row. Truncate is not blocked by a row trigger. A locked-down production role should also have `TRUNCATE` revoked. The application user in compose is the table owner, which is normal for local Postgres and too powerful for production. That is called out so it is not described as a finished control.
 
-Every transition we care about writes an event: deal created, document created, document superseded, idempotent replay, job queued, job running, job retry scheduled, job reaped, job failed, job succeeded, job retried, extraction completed, extraction replayed, calculation completed, calculation replayed, exception opened, and the document status changes that go with parsing. System actions have `actor_type = system` and a null actor id. User actions copy the role onto the event, so a later role change does not rewrite history.
+Every transition we care about writes an event in the same transaction as the change: deal created, document created, document superseded, idempotent replay, job queued, job running, job retry scheduled, job reaped, job failed, job succeeded, job retried, extraction completed, extraction replayed, calculation completed, calculation replayed, policy completed, policy replayed, exception opened, exception commented, exception resolved, field corrected, field resolved, deal input recorded, policy check noted, approval recorded, and the document status changes that go with parsing. System actions have `actor_type = system` and a null actor id. User actions copy the role onto the event, so a later role change does not rewrite history.
 
 The audit row stores `before` and `after` as JSON. It does not try to be a foreign key to every table, because the target table depends on `entity_type`. We do not delete the entities, so a dangling id is a bug we do not have a path to create.
 
@@ -250,7 +287,8 @@ Decimals leave the API as strings. A JSON number would be a float, and the point
 - Do not treat a prior note as evidence.
 - Do not pick a value when two sources disagree. Raise an exception and store both candidates.
 - Do not average two values that are inside tolerance. Keep the better source rank.
-- Do not mark a policy check `pass` when the policy version or an input is missing. Use `blocked`.
-- Do not evaluate the sample institutional policy until the rules run from the pack document. Do not put a threshold or an institution's name back into a rule id.
+- Do not mark a policy check `pass` on a missing, unverified, conflicting, or low-confidence input. That status is `manual_review`. Use `blocked` only when the pack version is unknown or unconfirmed, and then block the overall conclusion as well.
+- Do not put a threshold or an institution's name back into a rule id. Do not auto-close an exception because a later evaluation would not raise it.
+- Do not apply the source-hierarchy suggestion. Show it, and let a reviewer pick a value.
 - Do not add an approval write that bypasses `approver_id` and `decided_at`.
 - Do not describe confidentiality, rate limiting, or OpenTelemetry as present. They are not.

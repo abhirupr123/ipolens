@@ -219,7 +219,7 @@ def test_unimplemented_job_kind_fails_closed(client, db):
     deal_id = UUID(created.json()["id"])
     job = Job(
         deal_id=deal_id,
-        kind="evaluate_policy",
+        kind="render_outputs",
         status="queued",
         max_attempts=3,
         attempt=0,
