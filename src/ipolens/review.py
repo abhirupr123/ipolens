@@ -2,8 +2,10 @@
 
 A correction inserts a new field row. The extracted value on the old row is
 not updated. Resolving a conflict records the reviewer's choice and the
-rationale. It does not apply the source hierarchy by itself. Downstream
-calculation and policy jobs are queued in the same transaction as the audit row.
+rationale. It does not apply the source hierarchy by itself. The same
+transaction queues calculation. That job queues policy after the new
+calculation rows exist. Queuing policy here as well would share the
+correction's timestamp, and the claim breaks that tie on a random job id.
 """
 
 import uuid
@@ -421,6 +423,9 @@ def _enqueue_downstream(
     request_id: str | None,
     now: datetime,
 ) -> None:
+    # Policy is queued by the calculation job once the new rows are stored.
+    # A policy job created here would share `now` with the calculation, and
+    # claim order would follow a random job id.
     enqueue_followup(
         session,
         deal_id=deal_id,
@@ -430,13 +435,6 @@ def _enqueue_downstream(
         settings=settings,
         now=now,
         request_id=request_id,
-    )
-    enqueue_policy_evaluation(
-        session,
-        deal_id=deal_id,
-        settings=settings,
-        request_id=request_id,
-        now=now,
     )
 
 

@@ -15,7 +15,7 @@ from ipolens.config import get_settings
 from ipolens.excel_formula import evaluate_formula
 from ipolens.exceptions_flow import mark_superseded
 from ipolens.jobs import run_once
-from ipolens.models import AuditEvent, ExceptionReport
+from ipolens.models import AuditEvent, ExceptionReport, Job
 from ipolens.money import quantize
 from ipolens.sample_pdf import make_text_pdf
 from ipolens.sample_prospectus import rhp_pages
@@ -218,7 +218,7 @@ def test_workbook_formulas_match_the_engine_and_the_note_is_populated(client):
         (samples / "northwind-ic-note.pdf").write_bytes(pdf)
 
 
-def test_render_is_idempotent_and_a_correction_keeps_the_old_version(client):
+def test_render_is_idempotent_and_a_correction_keeps_the_old_version(client, db):
     deal_id = _deal(client)
     assert _upload_pdf(client, deal_id, rhp_pages()).status_code == 201
     assert _drain()[-1] == "idle"
@@ -239,6 +239,9 @@ def test_render_is_idempotent_and_a_correction_keeps_the_old_version(client):
         json={"reason": "the line names both exchanges", "value_text": "NSE and BSE"},
     )
     assert corrected.status_code == 201, corrected.text
+    db.expire_all()
+    queued = db.scalars(select(Job).where(Job.deal_id == UUID(deal_id), Job.status == "queued")).all()
+    assert {job.kind for job in queued} == {"calculate"}
     assert _drain()[-1] == "idle"
     versions = [item for item in _outputs(client, deal_id) if item["kind"] == "ipo_working"]
     assert sorted(item["version"] for item in versions) == [1, 2]

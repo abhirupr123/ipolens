@@ -37,12 +37,30 @@ What we gave up: there is no gunicorn in front of uvicorn yet. One API process i
 Jobs live in the `jobs` table. A worker claims one with:
 
 ```sql
-SELECT ... FROM jobs
-WHERE status = 'queued' AND run_after <= now()
-ORDER BY created_at
+SELECT ... FROM jobs AS candidate
+WHERE candidate.status = 'queued' AND candidate.run_after <= now()
+  AND NOT (
+    candidate.kind = 'evaluate_policy' AND EXISTS (
+      SELECT 1 FROM jobs AS upstream
+      WHERE upstream.deal_id = candidate.deal_id
+        AND upstream.kind = 'calculate'
+        AND upstream.status IN ('queued', 'running')
+    )
+  )
+  AND NOT (
+    candidate.kind = 'render_outputs' AND EXISTS (
+      SELECT 1 FROM jobs AS upstream
+      WHERE upstream.deal_id = candidate.deal_id
+        AND upstream.kind IN ('calculate', 'evaluate_policy')
+        AND upstream.status IN ('queued', 'running')
+    )
+  )
+ORDER BY candidate.created_at, candidate.id
 FOR UPDATE SKIP LOCKED
 LIMIT 1
 ```
+
+A shared `created_at` used to be broken by `jobs.id`. Those ids are random. A correction that queued calculation and policy in one transaction therefore sometimes ran policy first. Policy rendered the corrected field against the previous calculations, and the calculation that followed queued a second policy run and a second file. Policy now stays queued until that deal's calculation is finished, and a render stays queued until calculation and policy are both finished. The render reads the snapshot when it runs, so a row that was queued early still writes the settled version. A second render of the same deal version, policy version, and template version is an idempotent replay.
 
 The claim is committed before the PDF is read. The row lock is not held during parsing, so a slow OCR cannot pin a database connection. If the worker dies, the row stays `running` until `JOB_VISIBILITY_TIMEOUT_SECONDS` (default five minutes). Another worker then treats that as a failed attempt and either schedules a retry or marks the job failed. When the original worker wakes up late, its success update is conditional on still owning the lease (`status = running` and `locked_by` is still itself). If it lost the lease, it throws away the pages it was about to write.
 
@@ -230,7 +248,7 @@ Exception kinds are `missing_field`, `conflict`, `stale_market`, `unsupported_ca
 
 The source hierarchy is configurable (`SOURCE_HIERARCHY`). The default order matches the ranks frozen by earlier releases: RHP, official exchange, issuer or lead-manager filing, anchor, investment policy, exposure summary, approved public snapshots, previous notes, template, other. Ingest stores `source_rank` from that configured order. A conflict stores the hierarchy's suggestion and `applied: false`. The suggestion is never written back as the chosen value. A reviewer resolves a conflict by picking one cited field id and writing a rationale. That inserts a new current field. Both original values stay on their rows.
 
-A correction also inserts a new field (`extractor = human`, confidence 1, `supersedes_field_id`, `correction_reason`). The original `value_numeric` and `value_text` are not updated. The same transaction audits the new version and queues calculation, which queues policy.
+A correction also inserts a new field (`extractor = human`, confidence 1, `supersedes_field_id`, `correction_reason`). The original `value_numeric` and `value_text` are not updated. The same transaction audits the new version and queues calculation. Calculation queues policy after the new calculation rows exist. The correction does not queue policy itself: that job would share the correction's timestamp, and the claim would sometimes run it before the calculation.
 
 Approval statuses written by the API are `draft`, `in_review`, `approved`, and `rejected`. Only an approver (or admin) can approve or reject. The role is checked before the critical-exception gate, so an analyst receives 403 rather than 409. A deal cannot be approved while a critical exception is open. `draft` and `in_review` have a null approver and a null decision time. Deal status is still not advanced by the service.
 
@@ -296,7 +314,7 @@ The schema version stays `ipo-note-1`. The new field names are optional. A requi
 
 The template is data: a sheet list, a section list, and labels, version `ipo-working@1`. One template serves mainboard and SME. The issue type selects the label. A row in `output_templates` with the same code and version replaces the bundled file. Each artifact stores the template version it used.
 
-The render key is `(deal version, policy version, template version)` per file kind, with a partial unique index. The deal version hashes the current facts, calculations, policy checks, deal inputs, exception statuses, source capture times, and whether the current approval covers that snapshot. A correction or an approval therefore renders a new integer version. The previous file stays in the content-addressed store and stays downloadable. Re-running the same key audits `render.idempotent_replay` and writes nothing new.
+The render key is `(deal version, policy version, template version)` per file kind, with a partial unique index. The deal version hashes the current facts, calculations, policy checks, deal inputs, exception statuses, source capture times, and whether the current approval covers that snapshot. A correction or an approval therefore renders a new integer version. The previous file stays in the content-addressed store and stays downloadable. Re-running the same key audits `render.idempotent_replay` and writes nothing new. The worker does not claim that render while a calculation or a policy evaluation for the deal is still queued or running, so the file is the snapshot after those jobs, including when an earlier evaluation had already queued a render.
 
 Calculated workbook cells are Excel formulas that reference the input cells. The engine's decimal sits in the next cell as text, so it does not become a binary float. The parity test recomputes the formula with `Decimal` and quantizes both sides to six places. That is the same arithmetic as the engine. Excel's own binary float can differ in the last place, and this service does not claim those two are identical. A value is labelled `EXTRACTED`, `CALCULATED`, or `NARRATIVE`. A missing figure is the text `not available` or `not applicable`. A real zero stays zero. Deal inputs are labelled `EXTRACTED` with source `deal input` and page `not applicable`, because they were typed by a person and have no prospectus page.
 

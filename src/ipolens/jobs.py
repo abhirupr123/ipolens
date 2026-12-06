@@ -7,6 +7,12 @@ the worker does not finish before the visibility timeout, another worker may
 reap the lease. The original worker then refuses to write pages, because the
 success update is conditional on still owning the lease.
 
+Policy evaluation is not claimed while a calculation for that deal is queued
+or running. A render is not claimed while either of those is still open. The
+claim used to break a shared `created_at` on `jobs.id`, which is random, so a
+policy job queued beside a calculation sometimes ran first and rendered a
+snapshot the calculation then replaced.
+
 Retries use exponential backoff. A PermanentJobError (corrupt PDF, missing
 OCR binary for a scanned page) fails immediately: the same bytes will not
 start working because we waited two seconds.
@@ -19,8 +25,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from ipolens.audit import record_audit
 from ipolens.config import Settings
@@ -140,6 +146,35 @@ def _lock_job(session: Session, job_id: uuid.UUID) -> Job | None:
     ).scalar_one_or_none()
 
 
+def _ready_to_claim():
+    """Policy waits for calculation. Render waits for both.
+
+    The snapshot a render writes is loaded when the job runs, not when it was
+    queued. Holding the render until the upstream jobs finish means an early
+    queue row still publishes the settled deal version.
+    """
+    earlier = aliased(Job)
+    calculation_open = exists(
+        select(earlier.id).where(
+            earlier.deal_id == Job.deal_id,
+            earlier.kind == "calculate",
+            earlier.status.in_(("queued", "running")),
+        )
+    )
+    policy_open = exists(
+        select(earlier.id).where(
+            earlier.deal_id == Job.deal_id,
+            earlier.kind == "evaluate_policy",
+            earlier.status.in_(("queued", "running")),
+        )
+    )
+    return or_(
+        Job.kind.notin_(("evaluate_policy", "render_outputs")),
+        and_(Job.kind == "evaluate_policy", ~calculation_open),
+        and_(Job.kind == "render_outputs", ~calculation_open, ~policy_open),
+    )
+
+
 def claim_job(
     session: Session,
     settings: Settings,
@@ -150,7 +185,7 @@ def claim_job(
     del settings  # claim uses the row's own max_attempts; settings kept for a stable signature
     job = session.scalar(
         select(Job)
-        .where(Job.status == "queued", Job.run_after <= now)
+        .where(Job.status == "queued", Job.run_after <= now, _ready_to_claim())
         .order_by(Job.created_at, Job.id)
         .limit(1)
         .with_for_update(skip_locked=True)
